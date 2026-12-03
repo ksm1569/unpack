@@ -1,0 +1,9 @@
+{
+  "name": "unpack",
+  "description": "개념 · 저장소 · 설계문서 · 프로토타입 · AI가 짠 코드를 쉬운 말로 풀어 설명하고, 그림이나 interactive HTML로 보여 준다",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": {
+    "name": "김수민"
+  }
+}
