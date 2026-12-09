@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>작업판</title>
+<link rel="icon" href="data:,">
+<style>
+/* look/assets/base.html과 같은 계열의 변수 · 칩 · 카드 모양 */
+/* SUIT는 → ← 를 > < 처럼 그려서 화살표(U+2190–21FF)만 시스템 글꼴로 넘긴다 */
+@font-face {
+  font-family: "Arrow Fallback";
+  src: local("Malgun Gothic"), local("Apple SD Gothic Neo Regular"), local("AppleSDGothicNeo-Regular"), local("Segoe UI Symbol"), local("Noto Sans KR");
+  unicode-range: U+2190-21FF;
+}
+:root {
+  --bg: #f5f5f7; --card: #ffffff; --box: #f0f0f3; --fg: #1d1d1f; --muted: #6e6e73; --subtle: #86868b; --line: #d2d2d7;
+  --accent: #0071e3; --accent-bg: rgba(0, 113, 227, .10);
+  /* 주황(hold)은 사람이 확인 · 결정해야 하는 곳에만 쓴다 */
+  --hold: #b25000; --hold-bg: rgba(217, 107, 0, .09); --hold-line: rgba(217, 107, 0, .34);
+  --pass: #157347; --pass-bg: rgba(21, 115, 71, .10); --pass-line: rgba(21, 115, 71, .32);
+  --fail: #c92a2a; --fail-bg: rgba(201, 42, 42, .09); --fail-line: rgba(201, 42, 42, .34);
+  --shadow: 0 1px 3px rgba(0, 0, 0, .06), 0 6px 20px rgba(0, 0, 0, .05);
+  --sans: "Arrow Fallback", "SUIT Variable", SUIT, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", Menlo, "D2Coding", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0c0e; --card: #16171a; --box: #222328; --fg: #f3f3f5; --muted: #9b9ca1; --subtle: #76777d; --line: #32343a;
+    --accent: #3b9eff; --accent-bg: rgba(59, 158, 255, .16);
+    --hold: #ffad33; --hold-bg: rgba(255, 173, 51, .11); --hold-line: rgba(255, 173, 51, .38);
+    --pass: #4dd488; --pass-bg: rgba(77, 212, 136, .13); --pass-line: rgba(77, 212, 136, .36);
+    --fail: #ff6b6b; --fail-bg: rgba(255, 107, 107, .13); --fail-line: rgba(255, 107, 107, .38);
+    --shadow: none;
+  }
+}
+html[data-theme="light"] {
+  --bg: #f5f5f7; --card: #ffffff; --box: #f0f0f3; --fg: #1d1d1f; --muted: #6e6e73; --subtle: #86868b; --line: #d2d2d7;
+  --accent: #0071e3; --accent-bg: rgba(0, 113, 227, .10);
+  --hold: #b25000; --hold-bg: rgba(217, 107, 0, .09); --hold-line: rgba(217, 107, 0, .34);
+  --pass: #157347; --pass-bg: rgba(21, 115, 71, .10); --pass-line: rgba(21, 115, 71, .32);
+  --fail: #c92a2a; --fail-bg: rgba(201, 42, 42, .09); --fail-line: rgba(201, 42, 42, .34);
+  --shadow: 0 1px 3px rgba(0, 0, 0, .06), 0 6px 20px rgba(0, 0, 0, .05);
+}
+html[data-theme="dark"] {
+  --bg: #0b0c0e; --card: #16171a; --box: #222328; --fg: #f3f3f5; --muted: #9b9ca1; --subtle: #76777d; --line: #32343a;
+  --accent: #3b9eff; --accent-bg: rgba(59, 158, 255, .16);
+  --hold: #ffad33; --hold-bg: rgba(255, 173, 51, .11); --hold-line: rgba(255, 173, 51, .38);
+  --pass: #4dd488; --pass-bg: rgba(77, 212, 136, .13); --pass-line: rgba(77, 212, 136, .36);
+  --fail: #ff6b6b; --fail-bg: rgba(255, 107, 107, .13); --fail-line: rgba(255, 107, 107, .38);
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.6 var(--sans); letter-spacing: -0.012em;
+  word-break: keep-all; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased;
+}
+main { max-width: 1480px; margin: 0 auto; padding: 24px 24px 96px; }
+h1 { font-size: 1.55rem; line-height: 1.3; letter-spacing: -0.028em; margin: 0; }
+h3 { font-size: .95rem; line-height: 1.4; margin: 0; }
+p { margin: 0; }
+code, .mono { font-family: var(--mono); font-size: .86em; letter-spacing: 0; font-variant-ligatures: none; }
+code { background: var(--box); padding: 1px 6px; border-radius: 6px; }
+.muted { color: var(--muted); }
+.small { font-size: .82rem; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* 머리 · 연결 띠 */
+.topbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.sub { font-size: .9rem; color: var(--muted); margin-top: 2px; }
+.conn {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 16px 0 14px;
+  padding: 10px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); font-size: .92rem;
+}
+.conn.info { background: var(--accent-bg); border-color: transparent; }
+.conn.ok { background: var(--pass-bg); border-color: var(--pass-line); }
+.conn.ok strong { color: var(--pass); }
+.conn.warn { background: var(--hold-bg); border-color: var(--hold-line); }
+
+/* 칩 · 알약 */
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: 999px; font-size: .8rem; font-weight: 600;
+  background: var(--box); color: var(--muted); border: 1px solid var(--line);
+}
+.chip.hold { background: var(--hold-bg); color: var(--hold); border-color: var(--hold-line); }
+.chip.pass { background: var(--pass-bg); color: var(--pass); border-color: var(--pass-line); }
+.chip.fail { background: var(--fail-bg); color: var(--fail); border-color: var(--fail-line); }
+.chip.accent { background: var(--accent-bg); color: var(--accent); border-color: transparent; }
+
+/* 버튼 */
+button {
+  font: inherit; font-size: .88rem; font-weight: 600; padding: 6px 14px;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--fg);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: border-color .15s, background .15s;
+}
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+button.primary:hover:not(:disabled) { filter: brightness(1.07); }
+button.cand { background: var(--hold-bg); color: var(--hold); border: 1.5px solid var(--hold); }
+button.cand:hover:not(:disabled) { border-color: var(--hold); filter: brightness(1.06); }
+button.sm { font-size: .8rem; padding: 4px 11px; }
+.seg { display: inline-flex; background: var(--box); padding: 3px; border-radius: 999px; gap: 2px; }
+.seg button { border: 0; background: transparent; padding: 3px 12px; font-size: .8rem; color: var(--muted); }
+.seg button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
+
+/* 요약 타일 */
+.tiles { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
+.tile {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 10px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 1px;
+}
+.tile.hold { border-color: var(--hold-line); background: var(--hold-bg); }
+.tile.hold .tile-val { color: var(--hold); }
+.tile-val { font-size: 1.3rem; font-weight: 700; line-height: 1.25; }
+.tile-cap { font-size: .8rem; color: var(--muted); }
+
+/* 검색 · 거르기 */
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 18px 0 12px; }
+.filters input, .filters select {
+  font: inherit; font-size: .9rem; padding: 6px 14px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg);
+}
+.filters input { width: 240px; }
+/* 기본 화살표는 둥근 테두리 끝에 붙어 그려져서, 화살표를 직접 그리고 오른쪽 여백을 둔다(색은 테마 변수를 따른다) */
+.filters select {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 40px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 22px) 50%, calc(100% - 17px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+.filters input:focus, .filters select:focus { outline: 2px solid var(--accent); border-color: transparent; }
+.legend { font-size: .82rem; margin-left: auto; }
+
+/* 칸반 */
+.board-wrap { overflow-x: auto; padding-bottom: 6px; }
+.board { display: grid; grid-template-columns: repeat(4, minmax(272px, 1fr)); gap: 14px; align-items: start; }
+.col { background: var(--box); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 140px; }
+.col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px; font-weight: 700; font-size: .95rem; }
+.col-count {
+  font-size: .8rem; font-weight: 700; color: var(--muted); background: var(--card);
+  border: 1px solid var(--line); border-radius: 999px; padding: 0 9px;
+}
+.kcard {
+  background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 10px 12px 11px;
+  box-shadow: var(--shadow); cursor: pointer; display: grid; gap: 3px; transition: border-color .15s;
+}
+.kcard:hover { border-color: var(--muted); }
+.kcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kcard.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.kcard.act { border-left: 4px solid var(--hold); padding-left: 10px; }
+.k-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.k-id { font-family: var(--mono); font-size: .8rem; font-weight: 700; color: var(--muted); letter-spacing: 0; }
+.k-title { font-weight: 650; font-size: .95rem; line-height: 1.42; }
+.k-sub { font-size: .82rem; color: var(--muted); }
+.k-sub.hold { color: var(--hold); font-weight: 700; }
+.k-sub.pass { color: var(--pass); font-weight: 700; }
+.k-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.k-chips .chip { font-size: .72rem; padding: 1px 7px; }
+.empty { color: var(--subtle); font-size: .85rem; text-align: center; padding: 16px 0; }
+
+/* 카드 상세 서랍 */
+.scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .28); }
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 50; width: min(620px, 100vw); overflow-y: auto;
+  background: var(--bg); border-left: 1px solid var(--line); box-shadow: -10px 0 32px rgba(0, 0, 0, .14);
+  padding: 18px 20px 64px; display: flex; flex-direction: column; gap: 12px;
+}
+.drawer:focus { outline: none; }
+.d-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.d-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .85rem; }
+.d-title { font-size: 1.2rem; font-weight: 700; line-height: 1.35; letter-spacing: -0.02em; margin-top: 4px; }
+.d-actions {
+  background: var(--card); border: 1.5px solid var(--line); border-radius: 14px;
+  padding: 12px 14px; display: grid; gap: 10px; box-shadow: var(--shadow);
+}
+.d-actions.hold { border-color: var(--hold-line); }
+.act-note { font-size: .88rem; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.act-note.hold { color: var(--hold); font-weight: 600; }
+.btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.assign { display: flex; align-items: center; gap: 8px; font-size: .85rem; }
+.d-actions textarea {
+  width: 100%; font: inherit; font-size: .9rem; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--box); color: var(--fg); resize: vertical; min-height: 56px;
+}
+.d-actions textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+.prompt-box { display: grid; gap: 6px; }
+.dsec a { color: var(--accent); text-underline-offset: 2px; }
+.prompt-box textarea { min-height: 132px; font-size: .85rem; }
+.dsec {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 12px 16px; box-shadow: var(--shadow); display: grid; gap: 8px;
+}
+.sub-h { font-size: .8rem; font-weight: 700; color: var(--muted); }
+.kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: .88rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; min-width: 0; }
+.list { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: .88rem; }
+.plain, .checks, .hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: .88rem; }
+.checks li { display: flex; gap: 6px; }
+.checks .mark { width: 1.1em; text-align: center; color: var(--muted); font-weight: 700; }
+.checks li.done .mark { color: var(--pass); }
+.hist li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 14px; }
+.hist li > span:first-child { white-space: nowrap; }
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 90; max-width: min(620px, 92vw);
+  padding: 10px 18px; border-radius: 12px; background: var(--fg); color: var(--bg);
+  font-size: .92rem; font-weight: 600; box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+}
+.toast.warn { background: var(--hold); color: var(--bg); }
+
+@media (max-width: 1000px) {
+  .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .legend { margin-left: 0; }
+}
+@media (max-width: 640px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kv { grid-template-columns: 1fr; gap: 0 12px; }
+  .hist li { grid-template-columns: 1fr; gap: 0; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="topbar">
+    <div>
+      <h1 id="title">작업판</h1>
+      <div class="sub" id="project"></div>
+    </div>
+    <button type="button" class="sm" id="theme-btn" data-act="theme" aria-label="테마 전환">테마: 자동</button>
+  </header>
+  <div id="conn" class="conn" role="status"></div>
+  <div id="tiles" class="tiles"></div>
+  <div class="filters">
+    <input type="search" id="q" placeholder="ID · 제목 검색" aria-label="ID · 제목 검색">
+    <select id="bundle" aria-label="묶음 거르기"></select>
+    <span class="legend muted">주황 왼쪽 띠 = 사람이 볼 차례(확인 기다림 · 완료 후보)</span>
+  </div>
+  <div class="board-wrap"><div id="board" class="board"></div></div>
+</main>
+<div id="scrim" class="scrim" data-act="close" hidden></div>
+<aside id="drawer" class="drawer" aria-label="카드 상세" tabindex="-1" hidden></aside>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script type="application/json" id="snapshot">{}</script>
+<script>
+"use strict";
+const STATUS = { todo: "할 일", doing: "진행 중", review: "확인 대기", done: "완료" };
+const WARN_FLAGS = ["push된 커밋 있음 — 완료 후보", "기획 확인 필요"];
+const THEME_KEY = "unpack-board-theme";
+const POLL_MS = 2500;
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+const $ = s => document.querySelector(s);
+const byId = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+const snap = JSON.parse(document.getElementById("snapshot").textContent || "{}");
+const S = {
+  board: snap.board || {}, cards: {}, fileOf: {}, mtimes: {},
+  mode: "preview", dir: null, tasksDir: null, savedDir: null, timer: 0,
+  openId: null, prompt: null, drawn: null, q: "", bundle: "",
+  busy: false, polling: false, theme: "auto",
+};
+for (const c of snap.cards || []) { S.cards[c.id] = c; S.fileOf[c.id] = c.id + ".json"; }
+try { S.theme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { S.theme = "auto"; }
+
+// 카드 읽기 도우미
+const isCand = c => c.status !== "done" && c.pushed === true;
+const needsMe = c => (c.status === "review" && !c.approval) || isCand(c) || openQs(c) > 0;
+const qText = q => typeof q === "string" ? q : String((q && (q.q ?? q.text ?? q.question)) ?? "");
+const qAns = q => typeof q === "string" ? "" : String((q && (q.a ?? q.answer)) ?? "");
+const openQs = c => (c.questions || []).filter(q => !qAns(q)).length;
+const itemText = x => typeof x === "string" ? x : String((x && (x.text ?? x.name ?? x.title ?? x.what)) ?? JSON.stringify(x));
+const itemDone = x => !!(x && typeof x === "object" && (x.done === true || x.status === "done" || x.pass === true));
+const stLabel = s => STATUS[s] || s || "";
+const chip = (text, cls) => '<span class="chip' + (cls ? " " + cls : "") + '">' + esc(text) + "</span>";
+const md = d => /^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(5, 10) : d;
+// 받침이 있으면 a(을 · 은), 없으면 b(를 · 는). 숫자는 읽는 소리로 가른다
+function pick(word, a, b) {
+  const ch = String(word || "").trim().slice(-1), code = ch.charCodeAt(0) - 0xac00;
+  if (code >= 0 && code <= 11171) return code % 28 ? a : b;
+  if (/[013678]/.test(ch)) return a;
+  if (/[2459]/.test(ch)) return b;
+  return a + "(" + b + ")";
+}
+// 근거 경로를 링크로: 판 폴더 기준 상대 경로는 그대로, C:\… 같은 절대 경로는 file:///로
+function fileHref(p) {
+  const s = String(p || "");
+  if (/^(https?|file):\/\//i.test(s)) return s;
+  const enc = t => encodeURI(t.replace(/\\/g, "/")).replace(/#/g, "%23").replace(/\?/g, "%3F");
+  return /^[A-Za-z]:[\\/]/.test(s) ? "file:///" + enc(s) : enc(s);
+}
+
+function columns() {
+  const c = S.board.columns;
+  return Array.isArray(c) && c.length ? c : Object.keys(STATUS);
+}
+function wbsDate(w) {
+  const s = md(String((w && w.start) || "")), e = md(String((w && w.end) || ""));
+  if (!s && !e) return "";
+  if (s && e) return s === e ? s : s + " ~ " + e;
+  return s ? s + " ~" : "~ " + e;
+}
+function commitText(c) {
+  const n = c.commits.length, p = c.commits.filter(x => x.pushed).length;
+  return "커밋 " + n + "개 · " + (p === n ? "push됨" : p === 0 ? "push 안 됨" : "push " + p + "/" + n);
+}
+// 시간대가 붙은 ISO는 이 컴퓨터 시각으로, 없는 것은 적힌 그대로 보인다
+function fmtAt(at) {
+  const s = String(at || "");
+  if (/(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d)) {
+      const p = n => String(n).padStart(2, "0");
+      return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+    }
+  }
+  return s.replace("T", " ").slice(0, 16);
+}
+// bundle.with로 이어진 카드끼리 한 묶음
+function bundleGroups() {
+  const adj = {};
+  const link = (a, b) => { (adj[a] = adj[a] || new Set()).add(b); (adj[b] = adj[b] || new Set()).add(a); };
+  for (const c of Object.values(S.cards)) for (const w of (c.bundle && c.bundle.with) || []) link(c.id, w);
+  const seen = new Set(), groups = [];
+  for (const id of Object.keys(adj).sort(byId)) {
+    if (seen.has(id)) continue;
+    const g = [], stack = [id];
+    seen.add(id);
+    while (stack.length) {
+      const x = stack.pop();
+      g.push(x);
+      for (const y of adj[x]) if (!seen.has(y)) { seen.add(y); stack.push(y); }
+    }
+    groups.push(g.sort(byId));
+  }
+  return groups;
+}
+
+// 그리기
+function render() { renderHead(); renderConn(); renderTiles(); renderFilters(); renderBoard(); renderDrawer(); }
+
+function renderHead() {
+  const t = S.board.title || "작업판";
+  $("#title").textContent = t;
+  document.title = t;
+  $("#project").textContent = S.board.project || "";
+}
+function renderConn() {
+  const el = $("#conn");
+  let cls = "info", html;
+  if (S.mode === "connected") {
+    cls = "ok";
+    html = "<strong>연결됨 · " + esc(S.dir.name) + '</strong><span class="muted">누른 것이 이 폴더의 카드 파일에 저장됩니다 · '
+      + esc(POLL_MS / 1000) + "초마다 바뀐 카드를 다시 읽습니다</span>";
+  } else if (S.mode === "reconnect") {
+    cls = "warn";
+    html = "<span>저장해 둔 폴더 <strong>" + esc(S.savedDir.name) + "</strong>에 쓰려면 권한을 다시 허락해야 합니다</span>"
+      + '<button type="button" class="sm primary" data-act="reconnect">다시 연결</button>'
+      + '<button type="button" class="sm" data-act="connect">다른 폴더 연결</button>';
+  } else if (S.mode === "unsupported") {
+    html = "<span>미리보기 — 이 브라우저는 폴더 연결을 지원하지 않습니다. Chrome이나 Edge로 여세요</span>";
+  } else {
+    html = "<span>미리보기 — 폴더를 연결하면 누른 것이 파일에 저장됩니다</span>"
+      + '<button type="button" class="sm primary" data-act="connect">폴더 연결</button>'
+      + (snap.takenAt ? '<span class="muted small">스냅숏 ' + esc(fmtAt(snap.takenAt)) + "</span>" : "");
+  }
+  el.className = "conn " + cls;
+  el.innerHTML = html;
+}
+function renderTiles() {
+  const all = Object.values(S.cards);
+  const n = st => all.filter(c => c.status === st).length;
+  const waiting = all.filter(c => c.status === "review" && !c.approval).length;
+  const qs = all.reduce((sum, c) => sum + openQs(c), 0);
+  const cand = all.filter(isCand).length;
+  const tiles = [["전체", all.length, ""]]
+    .concat(columns().map(st => [stLabel(st), n(st), ""]))
+    .concat([["확인 기다림", waiting, waiting ? "hold" : ""], ["답 없는 질문", qs, qs ? "hold" : ""], ["완료 후보", cand, cand ? "hold" : ""]]);
+  $("#tiles").innerHTML = tiles.map(t => '<div class="tile ' + esc(t[2]) + '"><div class="tile-val num">' + esc(t[1])
+    + '</div><div class="tile-cap">' + esc(t[0]) + "</div></div>").join("");
+}
+function renderFilters() {
+  const opts = [["", "묶음 전체"], ["none", "묶음 없는 카드"]]
+    .concat(bundleGroups().map(g => ["g:" + g.join(","), "묶음 " + g.join(" · ")]));
+  if (!opts.some(o => o[0] === S.bundle)) S.bundle = "";
+  const sel = $("#bundle"), key = opts.map(o => o[0]).join("|");
+  if (sel.dataset.key !== key) {
+    sel.innerHTML = opts.map(o => '<option value="' + esc(o[0]) + '">' + esc(o[1]) + "</option>").join("");
+    sel.dataset.key = key;
+  }
+  sel.value = S.bundle;
+}
+function renderBoard() {
+  const q = S.q.trim().toLowerCase();
+  const group = S.bundle.startsWith("g:") ? S.bundle.slice(2).split(",") : null;
+  const all = Object.values(S.cards);
+  const shown = all.filter(c => {
+    if (q && !(String(c.id).toLowerCase().includes(q) || String(c.title || "").toLowerCase().includes(q))) return false;
+    if (S.bundle === "none" && c.bundle && (c.bundle.with || []).length) return false;
+    if (group && !group.includes(c.id)) return false;
+    return true;
+  }).sort((a, b) => byId(a.id, b.id));
+  $("#board").innerHTML = columns().map(st => {
+    const list = shown.filter(c => c.status === st);
+    const total = all.filter(c => c.status === st).length;
+    return '<section class="col" data-col="' + esc(st) + '"><div class="col-head"><span>' + esc(stLabel(st))
+      + '</span><span class="col-count num">' + esc(list.length === total ? total : list.length + " / " + total) + "</span></div>"
+      + (list.length ? list.map(cardHtml).join("") : '<div class="empty">' + esc(total ? "거른 결과 없음" : "없음") + "</div>")
+      + "</section>";
+  }).join("");
+}
+function subLine(c) {
+  const parts = [];
+  let cls = "";
+  const st = c.stages || [];
+  if (st.length) parts.push("단계 " + st.filter(itemDone).length + "/" + st.length);
+  if (c.status === "review") {
+    if (c.approval) { parts.push("커밋 허락됨"); cls = "pass"; } else { parts.push("확인 기다림"); cls = "hold"; }
+  }
+  return parts.length ? { text: parts.join(" · "), cls: cls } : null;
+}
+function cardHtml(c) {
+  const chips = [];
+  for (const w of (c.bundle && c.bundle.with) || []) chips.push(chip("묶음 " + w));
+  for (const f of c.flags || []) chips.push(chip(f, WARN_FLAGS.includes(f) ? "hold" : ""));
+  if (openQs(c)) chips.push(chip("답 없는 질문 " + openQs(c), "hold"));
+  if ((c.commits || []).length) chips.push(chip(commitText(c)));
+  const d = wbsDate(c.wbs);
+  if (d) chips.push(chip("WBS " + d));
+  const sub = subLine(c);
+  return '<article class="kcard' + (S.openId === c.id ? " sel" : "") + (needsMe(c) ? " act" : "") + '" tabindex="0" role="button" data-id="' + esc(c.id) + '">'
+    + '<div class="k-top"><span class="k-id">' + esc(c.id) + "</span>" + (c.status === "doing" && c.agent && c.agent.name ? chip(c.agent.name, "accent") : c.assignee === "AI" ? chip("담당 AI", "accent") : "") + "</div>"
+    + '<div class="k-title">' + esc(c.title) + "</div>"
+    + (sub ? '<div class="k-sub ' + esc(sub.cls) + '">' + esc(sub.text) + "</div>" : "")
+    + (chips.length ? '<div class="k-chips">' + chips.join("") + "</div>" : "")
+    + "</article>";
+}
+
+function renderDrawer() {
+  const c = S.openId ? S.cards[S.openId] : null;
+  const dr = $("#drawer");
+  if (!c) { S.openId = null; S.drawn = null; dr.hidden = true; $("#scrim").hidden = true; return; }
+  const sig = [c, S.prompt, S.mode];
+  if (S.drawn && sig.every((v, i) => v === S.drawn[i])) return;
+  // 다시 그려도 적던 메모와 커서는 그대로 둔다
+  const old = $("#memo");
+  const keep = old && S.drawn && S.drawn[0].id === c.id
+    ? { v: old.value, f: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
+  S.drawn = sig;
+  dr.innerHTML = drawerHtml(c);
+  dr.hidden = false;
+  $("#scrim").hidden = false;
+  const memo = $("#memo");
+  if (memo && keep) {
+    memo.value = keep.v;
+    if (keep.f) { memo.focus(); memo.setSelectionRange(keep.a, keep.b); }
+  }
+}
+function actionsHtml(c) {
+  const btn = (act, label, cls) => '<button type="button" class="' + esc(cls || "") + '" data-act="' + esc(act) + '">' + esc(label) + "</button>";
+  const cand = isCand(c), b = [];
+  let h = '<div class="d-actions' + (needsMe(c) ? " hold" : "") + '">';
+  if (cand) {
+    h += '<div class="act-note hold">' + esc("push된 커밋이 있습니다 — 다 됐으면 완료로 옮기세요") + "</div>";
+    b.push(btn("done", "완료로", "cand"));
+  }
+  if (c.status === "todo") {
+    b.push(btn("doing", "진행 중으로", "primary"), btn("ai", "AI에게 맡기기"));
+  } else if (c.status === "doing") {
+    b.push(btn("todo", "할 일로 되돌리기"));
+  } else if (c.status === "review" && !c.approval) {
+    b.push(btn("approve", "확인 — 커밋 허락", "primary"), btn("reject", "반려"));
+  } else if (c.status === "review") {
+    h += '<div class="act-note">' + chip("AI 커밋 기다림", "pass") + ' <span class="muted">'
+      + esc("커밋 허락 " + fmtAt(c.approval.at) + " · " + (c.approval.by || "")) + "</span></div>";
+    h += '<div class="muted small">' + esc("AI가 커밋하면 아래 커밋에 붙고, push가 확인되면 완료로 바뀝니다(확인은 board.mjs sync가 합니다)") + "</div>";
+    if (!cand) b.push(btn("done", "완료로", "primary"));
+    b.push(btn("reject", "반려 — 허락 취소"));
+  } else if (c.status === "done") {
+    b.push(btn("reopen", "다시 열기"));
+  }
+  if (b.length) h += '<div class="btns">' + b.join("") + "</div>";
+  if (c.status === "todo") {
+    h += '<div class="assign"><span class="muted">담당</span><span class="seg">' + ["나", "AI"].map(w =>
+      '<button type="button" class="' + (c.assignee === w ? "on" : "") + '" data-act="assign" data-who="' + esc(w)
+      + '" aria-pressed="' + (c.assignee === w) + '">' + esc(w) + "</button>").join("") + "</span></div>";
+  }
+  if (c.status === "doing") h += '<div class="muted small">' + esc("확인 대기로 올리는 일은 AI가 합니다") + "</div>";
+  if (b.length || openQs(c)) h += '<textarea id="memo" rows="2" placeholder="메모 — 반려 · 다시 열기 · 질문 답에는 꼭 적습니다. 다른 버튼에서는 이력에 함께 남습니다"></textarea>';
+  if (S.prompt && S.prompt.id === c.id) {
+    h += '<div class="prompt-box"><div class="sub-h">AI에게 줄 지시문</div><textarea id="prompt" readonly rows="5">' + esc(S.prompt.text) + "</textarea></div>";
+  }
+  if (S.mode !== "connected") h += '<div class="muted small">' + esc("미리보기 — 폴더를 연결해야 저장됩니다") + "</div>";
+  return h + "</div>";
+}
+function drawerHtml(c) {
+  const none = '<span class="muted">없음</span>';
+  const T = v => (v === undefined || v === null || v === "") ? "" : esc(v);
+  const M = v => (v === undefined || v === null || v === "") ? "" : '<span class="mono">' + esc(v) + "</span>";
+  const kv = (k, v) => v ? "<dt>" + esc(k) + "</dt><dd>" + v + "</dd>" : "";
+  const sec = (title, body) => '<section class="dsec"><h3>' + esc(title) + "</h3>" + body + "</section>";
+  const ul = (cls, items) => '<ul class="' + cls + '">' + items.join("") + "</ul>";
+  const w = c.wbs || {}, sc = c.screen || null, pr = c.prototype || null;
+  const bw = (c.bundle && c.bundle.with) || [], why = (c.bundle && c.bundle.why) || [];
+
+  let h = '<div class="d-head"><div><div class="d-meta"><span class="k-id">' + esc(c.id) + "</span>"
+    + chip(stLabel(c.status)) + chip("담당 " + (c.assignee || "-")) + '<span class="muted num">rev ' + esc(c.rev) + "</span></div>"
+    + '<div class="d-title">' + esc(c.title) + '</div></div><button type="button" class="sm" data-act="close">닫기</button></div>';
+  h += actionsHtml(c);
+  const ag = c.agent;
+  if (ag && ag.name && c.status !== "todo") h += sec("맡은 AI", '<dl class="kv">' + kv("이름", T(ag.name)) + kv("가지", M(ag.branch))
+    + kv("작업 폴더", M(ag.cwd)) + kv("맡은 때", T(fmtAt(ag.at))) + "</dl>");
+
+  h += sec("WBS", '<dl class="kv">'
+    + kv("번호", M(w.no) + (w.group ? ' <span class="muted">' + esc(w.group) + "</span>" : ""))
+    + kv("원래 작업명", T(w.name))
+    + kv("묶음", bw.length ? bw.map(x => chip(x)).join(" ") + (why.length ? '<div class="muted">' + esc(why.join(" · ")) + "</div>" : "") : none)
+    + kv("날짜", w.start || w.end ? esc((w.start || "?") + " ~ " + (w.end || "")) : none)
+    + kv("완료 표시", T(w.done) || none)
+    + kv("비고", T(w.note) || none)
+    + kv("행", M(w.row))
+    + "</dl>");
+
+  h += sec("화면", sc ? '<dl class="kv">'
+    + kv("프로그램 ID", M(sc.programId) + (sc.match ? " " + chip("짝 " + sc.match, /짐작/.test(sc.match) ? "hold" : "") : ""))
+    + kv("화면 이름", T(sc.name))
+    + kv("URL", M(sc.url))
+    + kv("뷰 파일", M(sc.view))
+    + kv("기능", T(sc.func))
+    + kv("딸린 화면", (sc.subs || []).length ? ul("list", sc.subs.map(s => "<li>" + M(s.programId) + " " + esc(s.name)
+        + (s.func ? ' <span class="muted">' + esc(s.func) + "</span>" : "") + "</li>")) : none)
+    + "</dl>" : '<p class="muted">프로그램목록에서 짝을 찾지 못했습니다</p>');
+
+  h += sec("프로토타입", pr ? '<dl class="kv">'
+    + kv("역할", T(pr.role))
+    + kv("메뉴", T(pr.menu))
+    + (pr.goSys !== undefined && pr.goSys !== null ? kv("goSys", M("goSys(" + pr.goSys + ")")) : kv("경로", M(pr.route)))
+    + kv("설명", T(pr.desc))
+    + kv("짝 정도", pr.match ? chip(pr.match, /짐작/.test(pr.match) ? "hold" : "") + (pr.level ? ' <span class="muted">' + esc(pr.level) + "</span>" : "") : "")
+    + kv("출처", T([pr.version, pr.source].filter(Boolean).join(" · ")))
+    + "</dl>" : '<p class="muted">프로토타입에서 짝을 찾지 못했습니다</p>');
+
+  const cm = c.commits || [];
+  h += sec("커밋", cm.length ? ul("plain", cm.map(x => "<li><code>" + esc(x.hash) + "</code> " + esc(x.subject) + " "
+    + chip(x.pushed ? "push됨" : "push 안 됨", x.pushed ? "pass" : "") + "</li>")) : '<p class="muted">없음</p>');
+
+  const hs = c.hints || [];
+  h += sec("힌트", hs.length ? ul("list", hs.map(x => "<li>" + esc(x) + "</li>")) : '<p class="muted">없음</p>');
+
+  const cr = c.criteria || [], st = c.stages || [];
+  const li = x => '<li class="' + (itemDone(x) ? "done" : "") + '"><span class="mark">' + (itemDone(x) ? "✓" : "·") + "</span><span>" + esc(itemText(x)) + "</span></li>";
+  h += sec("완료 기준 · 단계", cr.length || st.length
+    ? (cr.length ? '<div class="sub-h">완료 기준</div>' + ul("checks", cr.map(li)) : "")
+      + (st.length ? '<div class="sub-h">' + esc("단계 " + st.filter(itemDone).length + "/" + st.length) + "</div>" + ul("checks", st.map(li)) : "")
+    : '<p class="muted">착수 때 AI가 프로토타입을 보고 채웁니다</p>');
+
+  const qs = c.questions || [];
+  h += sec("질문", qs.length ? ul("plain", qs.map((q, i) => "<li>" + esc(qText(q))
+    + (q && q.by ? ' <span class="muted small">' + esc(q.by + (q.at ? " · " + fmtAt(q.at) : "")) + "</span>" : "")
+    + (qAns(q) ? '<div class="muted">' + esc("답: " + qAns(q)) + "</div>"
+      : " " + chip("답 없음", "hold") + ' <button type="button" class="sm" data-act="answer" data-q="' + i + '">메모로 답하기</button>')
+    + "</li>")) : '<p class="muted">없음</p>');
+
+  const ev = c.evidence || [];
+  if (ev.length) h += sec("근거", ul("list", ev.map(x => {
+    if (typeof x === "string") return "<li>" + esc(x) + "</li>";
+    const where = x.path ?? x.file ?? x.url;
+    return "<li>" + esc([x.kind, x.title ?? x.summary ?? x.text].filter(Boolean).join(" · "))
+      + (where ? ' <a href="' + esc(fileHref(where)) + '" target="_blank" rel="noopener">열기</a>' : "")
+      + (x.by || x.at ? ' <span class="muted small">' + esc([x.by, fmtAt(x.at)].filter(Boolean).join(" · ")) + "</span>" : "") + "</li>";
+  })));
+
+  const hi = (c.history || []).slice().reverse();
+  h += sec("이력", hi.length ? ul("hist", hi.map(x => '<li><span class="muted num">' + esc(fmtAt(x.at)) + "</span><span><strong>"
+    + esc(x.by || "") + "</strong> " + esc((x.from ? stLabel(x.from) + " → " : "→ ") + stLabel(x.to))
+    + (x.note || x.why ? '<div class="muted">' + esc(x.note || x.why) + "</div>" : "") + "</span></li>")) : '<p class="muted">없음</p>');
+  return h;
+}
+
+// 알림
+let toastTimer = 0;
+function say(text, kind) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.className = "toast" + (kind ? " " + kind : "");
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+// 폴더 핸들 보관(IndexedDB)
+function idbOpen() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("unpack-board", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("handles");
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbSet(v) {
+  try {
+    const db = await idbOpen();
+    await new Promise((res, rej) => {
+      const tx = db.transaction("handles", "readwrite");
+      tx.objectStore("handles").put(v, "dir");
+      tx.oncomplete = res;
+      tx.onerror = tx.onabort = () => rej(tx.error);
+    });
+    db.close();
+  } catch (e) { /* 핸들을 못 남겨도 이번 연결은 그대로 쓴다 */ }
+}
+async function idbGet() {
+  try {
+    const db = await idbOpen();
+    const v = await new Promise((res, rej) => {
+      const r = db.transaction("handles").objectStore("handles").get("dir");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    db.close();
+    return v || null;
+  } catch (e) { return null; }
+}
+
+// 폴더 연결
+async function openDir(dir) {
+  let boardFh, tasksDir;
+  try {
+    boardFh = await dir.getFileHandle("board.json");
+    tasksDir = await dir.getDirectoryHandle("tasks");
+  } catch (e) {
+    say("작업판 폴더가 아닙니다 — board.json과 tasks 폴더가 있는 폴더를 고르세요", "warn");
+    return false;
+  }
+  await idbSet(dir);
+  const board = JSON.parse(await (await boardFh.getFile()).text());
+  const cards = {}, fileOf = {}, mtimes = {};
+  for await (const [name, fh] of tasksDir.entries()) {
+    if (fh.kind !== "file" || !name.endsWith(".json")) continue;
+    const f = await fh.getFile();
+    try {
+      const card = JSON.parse(await f.text());
+      const id = card.id || name.slice(0, -5);
+      cards[id] = card; fileOf[id] = name; mtimes[name] = f.lastModified;
+    } catch (e) { /* 쓰는 중인 파일은 다음 차례에 읽는다 */ }
+  }
+  Object.assign(S, { board: board, cards: cards, fileOf: fileOf, mtimes: mtimes, dir: dir, tasksDir: tasksDir, savedDir: null, mode: "connected" });
+  clearInterval(S.timer);
+  S.timer = setInterval(poll, POLL_MS);
+  render();
+  return true;
+}
+async function connect() {
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: "unpack-board", mode: "readwrite" }); }
+  catch (e) { if (!e || e.name !== "AbortError") say("폴더를 열지 못했습니다 — " + ((e && e.message) || e), "warn"); return; }
+  try { await openDir(dir); } catch (e) { say("폴더를 읽지 못했습니다 — " + ((e && e.message) || e), "warn"); }
+}
+async function reconnect() {
+  try {
+    if ((await S.savedDir.requestPermission({ mode: "readwrite" })) === "granted") await openDir(S.savedDir);
+    else say("권한을 허락하지 않아 미리보기로 둡니다", "warn");
+  } catch (e) { say("다시 연결하지 못했습니다 — " + ((e && e.message) || e), "warn"); }
+}
+function lost(e) {
+  clearInterval(S.timer);
+  S.timer = 0;
+  S.savedDir = S.dir;
+  S.mode = "reconnect";
+  renderConn();
+  say("폴더를 읽지 못해 연결을 멈췄습니다 — " + ((e && e.message) || e), "warn");
+}
+
+// 2.5초마다 tasks/의 lastModified를 비교해 바뀐 카드만 다시 읽는다(.json이 아닌 파일은 무시)
+async function poll() {
+  if (S.mode !== "connected" || S.polling || S.busy) return;
+  S.polling = true;
+  try {
+    const seen = new Set();
+    let changed = false;
+    for await (const [name, fh] of S.tasksDir.entries()) {
+      if (fh.kind !== "file" || !name.endsWith(".json")) continue;
+      seen.add(name);
+      const f = await fh.getFile();
+      if (S.mtimes[name] === f.lastModified) continue;
+      let card;
+      try { card = JSON.parse(await f.text()); } catch (e) { continue; }
+      const id = card.id || name.slice(0, -5);
+      S.cards[id] = card; S.fileOf[id] = name; S.mtimes[name] = f.lastModified;
+      changed = true;
+    }
+    for (const name of Object.keys(S.mtimes)) {
+      if (seen.has(name)) continue;
+      delete S.mtimes[name];
+      for (const id of Object.keys(S.fileOf)) if (S.fileOf[id] === name) { delete S.cards[id]; delete S.fileOf[id]; }
+      changed = true;
+    }
+    if (changed) render();
+  } catch (e) {
+    lost(e);
+  } finally {
+    S.polling = false;
+  }
+}
+
+// 저장: 파일을 다시 읽어 rev가 누를 때 화면에 있던 것과 같을 때만 쓴다
+async function save(id, seenRev, mutate) {
+  if (S.busy) return null;
+  S.busy = true;
+  try {
+    while (S.polling) await wait(40);
+    const name = S.fileOf[id] || id + ".json";
+    const fh = await S.tasksDir.getFileHandle(name);
+    const f = await fh.getFile();
+    const disk = JSON.parse(await f.text());
+    if (disk.rev !== seenRev) {
+      S.cards[id] = disk;
+      S.mtimes[name] = f.lastModified;
+      render();
+      say("다른 곳에서 바뀌어 새로 읽었습니다. 다시 눌러 주세요", "warn");
+      return null;
+    }
+    const next = JSON.parse(JSON.stringify(disk));
+    const r = mutate(next);
+    next.rev = (Number(disk.rev) || 0) + 1;
+    if (!Array.isArray(next.history)) next.history = [];
+    next.history.push({ at: new Date().toISOString(), by: "나", from: r.from, to: r.to, note: r.note || "" });
+    const ws = await fh.createWritable();
+    await ws.write(JSON.stringify(next, null, 2));
+    // 쓰는 사이 AI 명령이 먼저 고쳤으면 내 것을 버리고 새로 읽는다
+    const nowFile = await fh.getFile();
+    const nowDisk = JSON.parse(await nowFile.text());
+    if (nowDisk.rev !== disk.rev) {
+      await ws.abort();
+      S.cards[id] = nowDisk;
+      S.mtimes[name] = nowFile.lastModified;
+      render();
+      say("다른 곳에서 바뀌어 새로 읽었습니다. 다시 눌러 주세요", "warn");
+      return null;
+    }
+    await ws.close();
+    S.cards[id] = next;
+    S.mtimes[name] = (await fh.getFile()).lastModified;
+    render();
+    return next;
+  } catch (e) {
+    say("저장하지 못했습니다 — " + ((e && e.message) || e), "warn");
+    return null;
+  } finally {
+    S.busy = false;
+  }
+}
+async function dropLock(id) {
+  try {
+    const locks = await S.dir.getDirectoryHandle("locks");
+    await locks.removeEntry(id + ".lock");
+    return true;
+  } catch (e) {
+    if (e && (e.name === "NotFoundError" || e.name === "TypeMismatchError")) return false;
+    say("잠금 파일 locks/" + id + ".lock을 지우지 못했습니다 — " + ((e && e.message) || e), "warn");
+    return false;
+  }
+}
+
+// 사람 버튼
+async function act(kind, el) {
+  const c = S.openId ? S.cards[S.openId] : null;
+  if (!c) return;
+  if (kind === "ai") {
+    // 연결돼 있으면 담당을 AI로 바꿔 두고(next가 집을 수 있게) 지시문을 복사한다
+    if (S.mode === "connected" && c.status === "todo" && c.assignee !== "AI") {
+      const saved = await save(c.id, c.rev, card => {
+        const prev = card.assignee;
+        card.assignee = "AI";
+        return { from: card.status, to: card.status, note: "담당 " + (prev || "-") + " → AI · AI에게 맡김" };
+      });
+      if (!saved) return;
+    }
+    return copyPrompt(S.cards[c.id] || c);
+  }
+  const who = el.dataset.who;
+  if (kind === "assign" && who === c.assignee) return;
+  const memoEl = $("#memo"), memo = memoEl ? memoEl.value.trim() : "";
+  if (S.mode !== "connected") { say("폴더를 연결해야 저장됩니다", "warn"); return; }
+  if ((kind === "reject" || kind === "reopen" || kind === "answer") && !memo) {
+    say((kind === "reject" ? "반려" : kind === "reopen" ? "다시 열기" : "질문 답") + "에는 메모가 필요합니다", "warn");
+    if (memoEl) memoEl.focus();
+    return;
+  }
+  const next = await save(c.id, c.rev, card => {
+    const from = card.status;
+    if (kind === "approve") {
+      card.approval = { at: new Date().toISOString(), by: "나" };
+      return { from: from, to: from, note: memo ? "커밋 허락 · " + memo : "커밋 허락" };
+    }
+    if (kind === "assign") {
+      const prev = card.assignee;
+      card.assignee = who;
+      return { from: from, to: from, note: "담당 " + (prev || "-") + " → " + who + (memo ? " · " + memo : "") };
+    }
+    if (kind === "answer") {
+      const i = Number(el.dataset.q), qs = Array.isArray(card.questions) ? card.questions : [];
+      if (qs[i] !== undefined) qs[i] = Object.assign(typeof qs[i] === "string" ? { q: qs[i] } : qs[i], { a: memo, answeredAt: new Date().toISOString(), answeredBy: "나" });
+      card.questions = qs;
+      return { from: from, to: from, note: "답 · " + memo };
+    }
+    if (kind === "reject" || kind === "reopen") {
+      card.status = "doing";
+      card.approval = null;
+      if (kind === "reopen") { card.pushed = false; card.flags = (card.flags || []).filter(f => f !== WARN_FLAGS[0]); }
+    }
+    else {
+      card.status = kind;  // doing · todo · done
+      if (kind === "todo") { card.agent = null; if (card.assignee === "AI") card.assignee = "나"; }
+    }
+    return { from: from, to: card.status, note: memo };
+  });
+  if (!next) return;
+  const m = $("#memo");
+  if (m) m.value = "";
+  let msg = "저장했습니다 · " + stLabel(next.status) + " · rev " + next.rev;
+  if ((kind === "todo" || kind === "done") && await dropLock(c.id)) msg += " · locks/" + c.id + ".lock을 지웠습니다";
+  say(msg);
+}
+async function copyPrompt(c) {
+  const dir = String(S.board.boardPath || "(작업판 폴더)").replace(/\\/g, "/").replace(/\/$/, "");
+  const cmd = 'node "' + dir + '/board.mjs"';
+  const text = "작업판 카드 " + c.id + "(" + c.title + ")" + pick(c.title, "을", "를") + " 맡아 줘.\n"
+    + "먼저 " + cmd + " start " + c.id + " 를 실행하고, 나오는 순서대로 해 줘.\n"
+    + "끝나면 look 리포트와 검사 결과를 근거로 붙여 확인 대기로 올리고(review), 내 확인을 기다려(wait).\n"
+    + "커밋은 내가 커밋 허락을 누른 뒤에 하고, 완료는 내가 확인한 뒤 바꾼다.";
+  S.prompt = { id: c.id, text: text };
+  renderDrawer();
+  try {
+    await navigator.clipboard.writeText(text);
+    say("지시문을 복사했습니다");
+  } catch (e) {
+    const ta = $("#prompt");
+    if (ta) { ta.focus(); ta.select(); }
+    say("클립보드에 넣지 못해 지시문을 선택해 두었습니다 — Ctrl+C로 복사하세요", "warn");
+  }
+}
+
+// 서랍 열고 닫기 · 테마
+function openCard(id) {
+  S.openId = id;
+  S.prompt = null;
+  S.drawn = null;
+  renderBoard();
+  renderDrawer();
+  $("#drawer").focus();
+}
+function closeCard() {
+  const id = S.openId;
+  S.openId = null;
+  S.prompt = null;
+  renderBoard();
+  renderDrawer();
+  const el = id && document.querySelector('.kcard[data-id="' + CSS.escape(id) + '"]');
+  if (el) el.focus();
+}
+function applyTheme() {
+  const t = S.theme;
+  if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  else document.documentElement.removeAttribute("data-theme");
+  $("#theme-btn").textContent = "테마: " + (t === "light" ? "라이트" : t === "dark" ? "다크" : "자동");
+}
+function cycleTheme() {
+  S.theme = S.theme === "auto" ? "light" : S.theme === "light" ? "dark" : "auto";
+  try { localStorage.setItem(THEME_KEY, S.theme); } catch (e) { /* 저장 못 해도 이번 화면에는 적용 */ }
+  applyTheme();
+}
+
+document.addEventListener("click", e => {
+  const a = e.target.closest("[data-act]");
+  if (a) {
+    const k = a.dataset.act;
+    if (k === "theme") cycleTheme();
+    else if (k === "connect") connect();
+    else if (k === "reconnect") reconnect();
+    else if (k === "close") closeCard();
+    else act(k, a);
+    return;
+  }
+  const card = e.target.closest(".kcard");
+  if (card) openCard(card.dataset.id);
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && S.openId) { closeCard(); return; }
+  const t = e.target;
+  if ((e.key === "Enter" || e.key === " ") && t.classList && t.classList.contains("kcard")) { e.preventDefault(); openCard(t.dataset.id); }
+});
+$("#q").addEventListener("input", e => { S.q = e.target.value; renderBoard(); });
+$("#bundle").addEventListener("change", e => { S.bundle = e.target.value; renderBoard(); });
+
+async function start() {
+  applyTheme();
+  render();
+  if (typeof window.showDirectoryPicker !== "function") { S.mode = "unsupported"; renderConn(); return; }
+  const saved = await idbGet();
+  if (!saved || typeof saved.queryPermission !== "function") return;
+  try {
+    if ((await saved.queryPermission({ mode: "readwrite" })) === "granted") { await openDir(saved); return; }
+  } catch (e) { return; }
+  S.savedDir = saved;
+  S.mode = "reconnect";
+  renderConn();
+}
+start();
+</script>
+<style id="font"></style>
+</body>
+</html>

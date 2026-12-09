@@ -27,7 +27,23 @@
   <img src="docs/images/look-light.png" alt="전·후 화면과 확대 크롭을 비교하며 확인함·고칠 점 메모를 남기고, 에이전트에게 보낼 피드백 문구를 복사한 화면">
 </picture>
 
-결과는 모두 HTML 파일 한 장이고, 인터넷 없이 열린다.
+**작업판.** "`/unpack:board`" 또는 "이 WBS랑 프로토타입으로 내 작업판 만들어줘"
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
+  <img src="docs/images/board-light.png" alt="할 일 · 진행 중 · 확인 대기 · 완료 네 칸에 WBS 작업 카드가 놓이고, AI가 맡은 카드 · 답 없는 질문 · 확인 기다림 · 커밋 허락 · 완료 후보가 표시된 작업판 화면">
+</picture>
+
+카드를 누르면 상세가 열린다. AI가 붙인 근거(look 리포트 · 검사 결과)와 완료 기준 · 단계를 보고 커밋을 허락하거나 반려한다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-detail-dark.png">
+  <img src="docs/images/board-detail-light.png" alt="확인 대기 카드를 연 상세 화면. 맨 위에 확인(커밋 허락) · 반려 버튼과 메모 칸, 아래로 맡은 AI의 가지 · 작업 폴더, WBS · 화면 · 프로토타입 짝, 완료 기준과 단계, look 리포트 · 검사 결과 근거, 이력이 이어진다">
+</picture>
+
+실제 프로젝트의 WBS · 프로그램목록 · 프로토타입으로 만든 판이다. 프로젝트 이름과 화면 URL · 뷰 파일 경로는 보안상 가렸다. 사람은 이 화면에서 클릭하고, AI는 같은 카드를 명령(`board.mjs`)으로 바꾼다.
+
+결과는 모두 HTML 파일 한 장이고, 인터넷 없이 열린다. 작업판만은 카드 파일(`tasks/*.json`)이 든 폴더와 함께 쓴다.
 
 ## 스킬
 
@@ -40,8 +56,9 @@
 | proto | `/unpack:proto <프로토타입 경로 · 화면 · 흐름>` | 프로토타입 화면 · 버튼 · 업무 흐름이 무엇을 왜 하는지 |
 | visual | `/unpack:visual` | 위 설명을 정적 그림이나 interactive HTML로 |
 | look | `/unpack:look` | 작업 뒤 사람이 볼 것(전·후 스크린샷 · 확대 크롭 · 확인 체크)을 HTML 한 장으로 |
+| board | `/unpack:board <WBS · 배분 파일>` | WBS · 프로토타입으로 작업판(칸반)을 만들고, 사람은 클릭 · AI는 명령으로 같은 카드 상태를 바꾼다 |
 
-슬래시 명령 없이 'X가 뭐야', '이 코드 설명해줘', '그림으로 보여줘', 'interactive로 만들어줘', '작업 결과 정리해줘', '볼 것 뽑아줘'처럼 말해도 켜진다.
+슬래시 명령 없이 'X가 뭐야', '이 코드 설명해줘', '그림으로 보여줘', 'interactive로 만들어줘', '작업 결과 정리해줘', '볼 것 뽑아줘', '작업판 만들어줘'처럼 말해도 켜진다.
 
 설명 방식은 [shared/explain.md](shared/explain.md)에 있다. 두괄식, 낱말 먼저, 실제 한 건으로, 목록보다 움직임, 확인한 것과 짐작한 것 구분.
 
@@ -53,3 +70,42 @@ Claude Code 안에서:
 /plugin marketplace add ksm1569/unpack
 /plugin install unpack@unpack
 ```
+
+## 작업판 쓰는 법
+
+WBS(없으면 작업 배분 파일)와 프로토타입 · 화면설계서를 주면 작업판을 만든다. 사람은 브라우저에서 클릭하고, AI는 명령으로 같은 카드를 바꾼다.
+
+**1. 만들기.** 저장소를 연 Claude Code에서 부탁한다.
+
+```
+/unpack:board WBS는 D:\자료\WBS.xlsx, 프로토타입은 docs\프로토타입, 내 이름은 홍길동
+```
+
+- WBS는 공유 링크보다 내려받은 파일 경로가 확실하다. 프로그램목록이 있으면 같이 준다.
+- 이름을 주면 WBS에서 그 사람이 맡은 작업만 카드로 올린다.
+- 다 만들면 '짐작' · '짝 없음'으로 나온 화면 짝을 보여 준다. 틀린 짝을 말하면 고쳐서 다시 만든다.
+
+저장소 안에 이렇게 생긴다. worktree에서 부탁해도 원래 저장소에 하나만 만들어서, 여러 AI가 같은 판을 쓴다.
+
+```
+<저장소>/unpack/
+  .gitignore        '*' 한 줄 — unpack 폴더 전체를 git에서 뺀다
+  board-spec.json   WBS · 프로토타입을 정리한 가져오기 파일
+  board/            작업판 폴더 — 브라우저에서 이 폴더를 고른다
+    board.html  board.mjs  board.json  tasks/
+```
+
+**2. 연결.** `board.html`을 Chrome이나 Edge로 열고 [폴더 연결] → `<저장소>/unpack/board`를 고른 뒤 수정을 허용한다. 한 단계 위인 `unpack`을 고르면 "작업판 폴더가 아닙니다"가 뜬다. 브라우저가 폴더를 기억해서 다음부터는 허용만 누른다. 연결하지 않으면 볼 수만 있다.
+
+**3. AI에게 맡기기.** 카드를 열고 [AI에게 맡기기]를 누르면 지시문이 복사된다. 아무 Claude Code 창(worktree 창 포함)에 붙여 넣는다. 지시문의 명령은 `node "<저장소>/unpack/board/board.mjs" start C2-10`처럼 판 폴더의 전체 경로를 쓰므로, 어느 worktree에서 돌려도 같은 판이 바뀐다. "작업판에서 다음 일 가져가"라고만 해도 된다.
+
+**4. 확인 → 커밋 → 완료.**
+
+1. AI가 look 리포트 · 검사 결과를 근거로 붙여 카드를 확인 대기로 올린다. AI는 카드를 완료로 옮길 수 없다.
+2. 상세에서 근거를 보고 [확인 — 커밋 허락]을 누른다. 고칠 게 있으면 메모를 적고 [반려]한다.
+3. 허락하면 AI가 커밋 메시지에 `(2-12)`처럼 WBS 번호를 넣어 커밋한다.
+4. 그 커밋이 push되면 카드가 완료로 바뀐다. 커밋한 AI가 `wait`로 기다리며 30초마다 확인하고, 직접 확인하려면 `board.mjs sync`를 돌린다.
+
+**5. WBS가 바뀌면** 새 파일로 `/unpack:board`를 다시 부탁한다. 카드의 상태 · 이력 · 질문 · 근거는 그대로 두고 WBS · 화면 · 프로토타입 칸만 새것으로 바꾼다.
+
+AI가 쓰는 명령 전체는 `node <저장소>/unpack/board/board.mjs help`로 본다.
