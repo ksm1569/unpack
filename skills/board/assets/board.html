@@ -125,6 +125,9 @@ button.sm { font-size: .8rem; padding: 4px 11px; }
   border: 1px solid var(--line); background: var(--card); color: var(--fg);
 }
 .filters input { width: 240px; }
+/* 연결하지 못한 이유는 띠 아래 줄에 남긴다 */
+.conn { flex-wrap: wrap; }
+.conn .connerr { display: block; flex-basis: 100%; font-weight: 600; }
 /* 기본 화살표는 둥근 테두리 끝에 붙어 그려져서, 화살표를 직접 그리고 오른쪽 여백을 둔다(색은 테마 변수를 따른다) */
 .filters select {
   appearance: none; -webkit-appearance: none;
@@ -359,11 +362,12 @@ function renderConn() {
   let cls = "info", html;
   if (S.mode === "connected") {
     cls = "ok";
-    html = "<strong>연결됨 · " + esc(S.dir.name) + '</strong><span class="muted">누른 것이 이 폴더의 카드 파일에 저장됩니다 · '
-      + esc(POLL_MS / 1000) + "초마다 바뀐 카드를 다시 읽습니다</span>";
+    html = "<strong>연결됨 · " + esc(normPath(S.board.boardPath) || S.dir.name) + '</strong><span class="muted">누른 것이 이 폴더의 카드 파일에 저장됩니다 · '
+      + esc(POLL_MS / 1000) + "초마다 바뀐 카드를 다시 읽습니다</span>"
+      + '<button type="button" class="sm" data-act="connect">다른 폴더 연결</button>';
   } else if (S.mode === "reconnect") {
     cls = "warn";
-    html = "<span>저장해 둔 폴더 <strong>" + esc(S.savedDir.name) + "</strong>에 쓰려면 권한을 다시 허락해야 합니다</span>"
+    html = "<span>저장해 둔 폴더 <strong>" + esc(pagePath() || S.savedDir.name) + "</strong>에 쓰려면 권한을 다시 허락해야 합니다</span>"
       + '<button type="button" class="sm primary" data-act="reconnect">다시 연결</button>'
       + '<button type="button" class="sm" data-act="connect">다른 폴더 연결</button>';
   } else if (S.mode === "unsupported") {
@@ -372,6 +376,11 @@ function renderConn() {
     html = "<span>미리보기 — 폴더를 연결하면 누른 것이 파일에 저장됩니다</span>"
       + '<button type="button" class="sm primary" data-act="connect">폴더 연결</button>'
       + (snap.takenAt ? '<span class="muted small">스냅숏 ' + esc(fmtAt(snap.takenAt)) + "</span>" : "");
+  }
+  // 연결하지 못한 이유는 사라지는 알림 대신 띠에 남긴다
+  if (S.mode !== "connected" && S.connError) {
+    cls = "warn";
+    html += '<span class="connerr">' + esc(S.connError) + "</span>";
   }
   el.className = "conn " + cls;
   el.innerHTML = html;
@@ -597,6 +606,12 @@ function say(text, kind) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
 }
 
+// 작업판 경로 — 이 화면(스냅숏)의 판과 연결한 폴더의 판을 견준다. 폴더 이름은 모두 board라 경로로 가린다
+function normPath(p) { return String(p || "").replace(/[\\/]+$/, ""); }
+function samePath(a, b) { const k = s => normPath(s).replace(/\\/g, "/").toLowerCase(); return k(a) === k(b); }
+function pagePath() { return normPath(snap && snap.board && snap.board.boardPath); }
+// 내 PC에서 연 HTML끼리 브라우저 저장 공간을 같이 쓰므로, 연결한 폴더를 판마다 따로 기억한다
+function saveKey() { return "dir:" + pagePath().replace(/\\/g, "/").toLowerCase(); }
 // 폴더 핸들 보관(IndexedDB)
 function idbOpen() {
   return new Promise((res, rej) => {
@@ -611,7 +626,7 @@ async function idbSet(v) {
     const db = await idbOpen();
     await new Promise((res, rej) => {
       const tx = db.transaction("handles", "readwrite");
-      tx.objectStore("handles").put(v, "dir");
+      tx.objectStore("handles").put(v, saveKey());
       tx.oncomplete = res;
       tx.onerror = tx.onabort = () => rej(tx.error);
     });
@@ -622,7 +637,7 @@ async function idbGet() {
   try {
     const db = await idbOpen();
     const v = await new Promise((res, rej) => {
-      const r = db.transaction("handles").objectStore("handles").get("dir");
+      const r = db.transaction("handles").objectStore("handles").get(saveKey());
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
     });
@@ -638,11 +653,18 @@ async function openDir(dir) {
     boardFh = await dir.getFileHandle("board.json");
     tasksDir = await dir.getDirectoryHandle("tasks");
   } catch (e) {
-    say("작업판 폴더가 아닙니다 — board.json과 tasks 폴더가 있는 폴더를 고르세요", "warn");
+    connFail("고른 폴더 '" + dir.name + "' — 작업판 폴더가 아닙니다. board.json과 tasks 폴더가 있는 폴더(보통 <저장소>/unpack/board)를 고르세요", null);
+    return false;
+  }
+  const board = JSON.parse(await (await boardFh.getFile()).text());
+  // 다른 작업판의 폴더면 묻지 않고 잇지 않는다
+  const mine = pagePath(), theirs = normPath(board.boardPath);
+  if (mine && theirs && !samePath(mine, theirs)
+      && !window.confirm("이 화면은 " + mine + " 작업판입니다.\n고른 폴더는 " + theirs + " 작업판입니다.\n\n고른 폴더로 연결할까요?")) {
+    connFail("다른 작업판 폴더라 연결하지 않았습니다 — 이 화면의 작업판은 " + mine + "입니다", null);
     return false;
   }
   await idbSet(dir);
-  const board = JSON.parse(await (await boardFh.getFile()).text());
   const cards = {}, fileOf = {}, mtimes = {};
   for await (const [name, fh] of tasksDir.entries()) {
     if (fh.kind !== "file" || !name.endsWith(".json")) continue;
@@ -653,31 +675,42 @@ async function openDir(dir) {
       cards[id] = card; fileOf[id] = name; mtimes[name] = f.lastModified;
     } catch (e) { /* 쓰는 중인 파일은 다음 차례에 읽는다 */ }
   }
-  Object.assign(S, { board: board, cards: cards, fileOf: fileOf, mtimes: mtimes, dir: dir, tasksDir: tasksDir, savedDir: null, mode: "connected" });
+  Object.assign(S, { board: board, cards: cards, fileOf: fileOf, mtimes: mtimes, dir: dir, tasksDir: tasksDir, savedDir: null, mode: "connected", connError: "" });
   clearInterval(S.timer);
   S.timer = setInterval(poll, POLL_MS);
   render();
   return true;
 }
+// 연결 실패: 띠에 이유(오류 이름 포함)를 남기고 콘솔에도 적는다
+function connFail(text, e) {
+  if (e) console.error("[board] " + text, e);
+  S.connError = text + (e ? " (" + (e.name || "Error") + (e.message ? ": " + e.message : "") + ")" : "");
+  renderConn();
+  say(text, "warn");
+}
 async function connect() {
   let dir;
   try { dir = await window.showDirectoryPicker({ id: "unpack-board", mode: "readwrite" }); }
-  catch (e) { if (!e || e.name !== "AbortError") say("폴더를 열지 못했습니다 — " + ((e && e.message) || e), "warn"); return; }
-  try { await openDir(dir); } catch (e) { say("폴더를 읽지 못했습니다 — " + ((e && e.message) || e), "warn"); }
+  catch (e) {
+    // 폴더 창이나 권한 창(파일 보기 · 파일 수정)을 취소하면 AbortError — 예전에는 아무 표시도 없었다
+    if (e && e.name === "AbortError") connFail("연결하지 못했습니다 — 폴더 고르기나 권한 묻는 창이 취소됐습니다. 폴더를 고른 뒤 Chrome이 묻는 창(파일 보기 · 파일 수정)을 모두 허용해야 연결됩니다", e);
+    else connFail("폴더를 열지 못했습니다", e);
+    return;
+  }
+  try { await openDir(dir); } catch (e) { connFail("폴더를 읽지 못했습니다", e); }
 }
 async function reconnect() {
   try {
     if ((await S.savedDir.requestPermission({ mode: "readwrite" })) === "granted") await openDir(S.savedDir);
-    else say("권한을 허락하지 않아 미리보기로 둡니다", "warn");
-  } catch (e) { say("다시 연결하지 못했습니다 — " + ((e && e.message) || e), "warn"); }
+    else connFail("권한을 허락하지 않아 미리보기로 둡니다 — [다시 연결]을 누르고 파일 수정을 허용합니다", null);
+  } catch (e) { connFail("다시 연결하지 못했습니다", e); }
 }
 function lost(e) {
   clearInterval(S.timer);
   S.timer = 0;
   S.savedDir = S.dir;
   S.mode = "reconnect";
-  renderConn();
-  say("폴더를 읽지 못해 연결을 멈췄습니다 — " + ((e && e.message) || e), "warn");
+  connFail("폴더를 읽지 못해 연결을 멈췄습니다", e);
 }
 
 // 2.5초마다 tasks/의 lastModified를 비교해 바뀐 카드만 다시 읽는다(.json이 아닌 파일은 무시)
