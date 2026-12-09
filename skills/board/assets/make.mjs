@@ -241,13 +241,35 @@ function cmdMake(specPath, outOpt) {
   for (const k of ["title", "project", "me", "sources", "pushRef"]) if (spec[k] !== undefined) board[k] = spec[k];
   board.boardPath = dir;
   if (spec.repo || !board.repo) board.repo = repo || "";
+  // 프로토타입 판: 폴더와 여는 파일을 절대 경로로 남긴다. worktree의 상대 경로는 브랜치를 딴 때의 옛 판일 수 있어서다
+  const pv = spec.prototype || {};
+  if (pv.dir) {
+    const pdir = path.resolve(repo || path.dirname(path.resolve(specPath)), pv.dir);
+    if (!fs.existsSync(pdir)) die("프로토타입 폴더가 없습니다: " + pdir);
+    if (pv.entry && !fs.existsSync(path.join(pdir, pv.entry))) die("프로토타입을 여는 파일이 없습니다: " + path.join(pdir, pv.entry));
+    if (!pv.version) pv.version = path.basename(pdir);
+    const was = oldBoard && oldBoard.prototype;
+    board.prototype = { version: pv.version, dir: pdir, entry: pv.entry || "", setAt: was && was.dir === pdir ? was.setAt : nowIso() };
+  } else if ((pv.items || []).length) {
+    console.warn("주의: spec.prototype.dir이 없습니다. 프로토타입 폴더와 여는 파일(entry)을 적어야 AI가 옛 판을 열지 않습니다.");
+  }
   writeJson(boardFile, board);
   const { cards, report } = makeCards(spec);
   let added = 0, updated = 0, kept = 0;
+  const marked = [];
   for (const c of cards) {
     const p = path.join(dir, "tasks", c.id + ".json");
     if (!fs.existsSync(p)) { writeJson(p, c); added++; continue; }
-    const next = mergeCard(readJson(p), c);
+    const old = readJson(p);
+    let next = mergeCard(old, c);
+    // 프로토타입 판이 바뀌면 진행 중 · 확인 대기 카드에 표시를 붙인다(옛 판을 보고 만들었을 수 있다). plan을 다시 적으면 지워진다
+    const nv = board.prototype && board.prototype.version, ov = old.prototype && old.prototype.version;
+    if (nv && ov && ov !== nv && (old.status === "doing" || old.status === "review")) {
+      if (!next) next = Object.assign({}, old, { rev: (Number(old.rev) || 0) + 1, history: (old.history || []).slice() });
+      next.flags = (next.flags || []).filter(f => !/^프로토타입 새 판 /.test(f)).concat("프로토타입 새 판 " + nv + " — 바뀐 점 확인");
+      next.history.push({ at: nowIso(), by: "import", from: old.status, to: old.status, note: "프로토타입 새 판 " + ov + " → " + nv });
+      marked.push(c.id);
+    }
     if (next) { writeJson(p, next); updated++; } else kept++;
   }
   const ids = new Set(cards.map(c => c.id));
@@ -255,6 +277,8 @@ function cmdMake(specPath, outOpt) {
   buildHtml(dir);
   console.log("작업판: " + dir);
   console.log("카드 " + cards.length + "장 — 새로 " + added + " · 갱신 " + updated + " · 그대로 " + kept + (gone.length ? " · 가져오기 파일에 없는 카드 " + gone.length + "장(지우지 않음): " + gone.map(n => n.slice(0, -5)).join(", ") : ""));
+  if (board.prototype) console.log("프로토타입: " + board.prototype.version + " · " + path.join(board.prototype.dir, board.prototype.entry || ""));
+  if (marked.length) console.log("프로토타입 새 판 " + board.prototype.version + " — 표시를 붙인 카드(진행 중 · 확인 대기): " + marked.join(", "));
   console.log("\n짝 맞춘 결과(ID · 제목 · 화면 · 프로토타입)\n" + report.join("\n"));
   if (repo) {
     try {

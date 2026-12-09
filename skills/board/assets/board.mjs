@@ -357,6 +357,14 @@ function cardLines(c, board, all) {
     L.push("프로토타입 " + joinOf([pr.role, pr.menu], " › ") + (where ? " · " + where : "") + (pr.match ? " [짝 " + pr.match + "]" : ""));
     if (pr.desc) L.push("  설명 " + pr.desc);
     if (pr.version || pr.source) L.push("  출처 " + joinOf([pr.version, pr.source], " · "));
+    // 판이 정해 둔 프로토타입(절대 경로)만 연다 — worktree의 상대 경로는 브랜치를 딴 때의 옛 판일 수 있다
+    const bp = board.prototype;
+    if (bp && bp.dir) {
+      L.push("  열기 " + path.join(bp.dir, bp.entry || "") + (where ? " → " + where : "") + " · 판 " + bp.version);
+      if (pr.version && pr.version !== bp.version) L.push("  주의: 이 짝은 " + pr.version + " 기준입니다. 지금 판은 " + bp.version + " — 새 판에서 화면을 다시 확인합니다");
+    }
+  } else if (board.prototype && board.prototype.dir) {
+    L.push("프로토타입 짝 없음 · 판 " + board.prototype.version + " · " + path.join(board.prototype.dir, board.prototype.entry || "") + " 에서 직접 찾는다");
   }
   const mates = (c.bundle && c.bundle.with) || [];
   if (mates.length) {
@@ -392,10 +400,12 @@ function cardLines(c, board, all) {
     L.push("커밋");
     for (const x of cm) L.push("  " + x.hash + " " + (x.pushed ? "[push됨] " : "[push 안 됨] ") + x.subject);
   }
-  const src = board.sources || [];
-  if (src.length || board.repo) {
+  const bpx = board.prototype && board.prototype.dir ? board.prototype : null;
+  const src = (board.sources || []).filter(s => !(bpx && s.kind === "prototype"));
+  if (src.length || board.repo || bpx) {
     L.push("자료");
     if (board.repo) L.push("  저장소 " + board.repo);
+    if (bpx) L.push("  prototype " + bpx.version + " · " + path.join(bpx.dir, bpx.entry || "") + " (이 판만 본다)");
     for (const s of src) L.push("  " + joinOf([s.kind, s.where], " "));
   }
   const hi = (c.history || []).slice(-5);
@@ -414,6 +424,8 @@ function nextSteps(c, all) {
   if (c.status === "doing") {
     const back = lastReturn(c);
     if (back) S.push(back.kind + " 메모를 보고 고친 뒤 다시 확인 대기로 올린다");
+    if ((c.flags || []).some(f => /^프로토타입 새 판 /.test(f))) S.push("프로토타입 새 판이 들어왔다 — 위 '열기' 경로의 새 판에서 바뀐 점을 보고 " + CMD + " plan " + id + ' --criteria "…" --stage "…" 로 다시 적는다(표시가 지워진다)');
+    if (c.prototype) S.push("프로토타입은 위 '열기' 경로의 판만 연다 — 같은 곳의 다른 판 폴더나 다른 html은 보지 않는다");
     if (!(c.criteria || []).length) S.push("프로토타입 · 화면 정보를 보고 완료 기준과 단계를 적는다: " + CMD + " plan " + id + ' --criteria "…" --stage "…"');
     if ((c.stages || []).length) S.push("단계를 마칠 때마다: " + CMD + " step " + id + " <번호>");
     S.push("막히면 사람에게 묻는다: " + CMD + " ask " + id + ' "질문"  → 답은 ' + CMD + " wait " + id);
@@ -603,7 +615,10 @@ function cmdPlan(args) {
     needDoing(card, "완료 기준 · 단계 적기");
     if (crit.length) card.criteria = crit.map(text => ({ text, done: false }));
     if (stages.length) card.stages = stages.map(text => ({ text, done: false }));
-    return { note: joinOf([crit.length ? "완료 기준 " + crit.length + "개" : "", stages.length ? "단계 " + stages.length + "개" : ""], " · ") + " 적음" };
+    // 프로토타입 새 판을 보고 계획을 다시 적었으면 '새 판' 표시를 지운다
+    const hadNew = (card.flags || []).some(f => /^프로토타입 새 판 /.test(f));
+    if (hadNew) card.flags = card.flags.filter(f => !/^프로토타입 새 판 /.test(f));
+    return { note: joinOf([crit.length ? "완료 기준 " + crit.length + "개" : "", stages.length ? "단계 " + stages.length + "개" : ""], " · ") + " 적음" + (hadNew ? " · 프로토타입 새 판 확인" : "") };
   });
   console.log(id + " — " + res.card.history[res.card.history.length - 1].note + " (rev " + res.card.rev + ")");
   return 0;
@@ -692,6 +707,7 @@ function cmdReview(args) {
   if (st.length && st.some(x => !itemDone(x))) warn("끝내지 않은 단계가 있습니다: " + st.map((x, i) => itemDone(x) ? "" : i + 1).filter(Boolean).join(", "));
   if (!srcs.length) warn("look 리포트 없이 올렸습니다. 화면이 바뀐 작업이면 리포트를 붙입니다(--report)");
   if (!tests.length) warn("검사 결과 없이 올렸습니다(--test)");
+  if ((res.card.flags || []).some(f => /^프로토타입 새 판 /.test(f))) warn("프로토타입 새 판 표시가 남아 있습니다 — 새 판에서 바뀐 점을 확인하고 plan을 다시 적어 표시를 지웁니다");
   console.log("사람의 확인(커밋 허락 · 반려)을 기다립니다: " + CMD + " wait " + id);
   return 0;
 }

@@ -556,6 +556,9 @@ function drawerHtml(c) {
     + kv("설명", T(pr.desc))
     + kv("짝 정도", pr.match ? chip(pr.match, /짐작/.test(pr.match) ? "hold" : "") + (pr.level ? ' <span class="muted">' + esc(pr.level) + "</span>" : "") : "")
     + kv("출처", T([pr.version, pr.source].filter(Boolean).join(" · ")))
+    + (S.board.prototype && S.board.prototype.dir ? kv("열기", '<a href="' + esc(fileHref(String(S.board.prototype.dir).replace(/[\\/]+$/, "") + "/" + (S.board.prototype.entry || ""))) + '" target="_blank" rel="noopener">'
+      + esc(S.board.prototype.version + " · " + (S.board.prototype.entry || "폴더")) + "</a>"
+      + (pr.version && pr.version !== S.board.prototype.version ? ' <span class="muted">이 짝은 ' + esc(pr.version) + " 기준</span>" : "")) : "")
     + "</dl>" : '<p class="muted">프로토타입에서 짝을 찾지 못했습니다</p>');
 
   const cm = c.commits || [];
