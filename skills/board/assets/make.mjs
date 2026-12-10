@@ -21,12 +21,45 @@ const STALE_FUNC = /^(개발\s*)?(예정|완료|진행\s*중?|미정|보류)$/;
 const die = m => { console.error(m); process.exit(1); };
 const nowIso = () => new Date().toISOString();
 const byId = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
-const readJson = p => JSON.parse(fs.readFileSync(p, "utf8").replace(/^﻿/, ""));
+const readJson = p => JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
 const writeJson = (p, v) => fs.writeFileSync(p, JSON.stringify(v, null, 2));
 const escRe = s => String(s).replace(/[.*+?^(){}$|[\]\\]/g, "\\$&");
 function gitSoft(args, cwd) {
   try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim(); }
   catch (_) { return null; }
+}
+
+// 접속 정보(계정 비밀번호 · 토큰 · 키)로 보이는 줄 — make.mjs와 board.mjs에 같은 내용으로 둔다
+// 값이 ${…} · $VAR · %VAR% · '환경 변수' · '없음' 같은 가리킴이면 넘어간다. strong이면 막고, 아니면 알리기만 한다
+const SECRET_POINTER = /^["']?(?:\$\{[^}]*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[^>]*>|\*{3,}|x{3,}|…|\.{3}|환경\s*변수|env\b|없음|없다|없습니다|비움|빈\s*값)/i;
+const SECRET_RULES = [
+  { what: "주소 안의 계정:비밀번호", re: /\/\/[^\/\s:@]+:([^\/\s@]+)@/gd },
+  { what: "jdbc 계정/비밀번호", re: /jdbc:\S*?[:\/]([^\s:\/@]+)\/([^\s\/@]+)@/gdi },
+  { what: "계정/비밀번호@주소", re: /(?:^|[\s"'=(])[\w.$-]+\/([^\s\/@"']+)@(?![\w.-]*\.(?:png|jpe?g|gif|svg|webp|ico|css|js|html?|md|json|sql|xlsx?|csv|txt)\b)[\w-]+/gdi },
+  { what: "mysql -p 비밀번호", re: /\b(?:mysql|mysqldump|mysqladmin|mariadb)\b.*?\s-p(?!\s)(["']?[^\s"']+)/gdi },
+  { what: "Bearer 토큰", re: /\bbearer\s+([\w\-.~+\/]{8,}=*)/gdi },
+  { what: "API 키", re: /(?:api|secret|access)[_-]?key\s*[:=]\s*["']?([^\s"',;]{8,})/gdi },
+  // 한글 설명('8자 이상') · 알고리즘 이름(SHA-256) · 참거짓은 값이 아니다. 짧은 값은 알리기만 한다
+  { what: "비밀번호", re: /(?<![A-Za-z])(?:password|passwd|pwd|pw|pass|비밀번호|비번|패스워드|암호)\s*[:=：]\s*["']?([^\s"',;]+)/gdi,
+    judge: v => /[가-힣]/.test(v) || /^(?:true|false|null|none|yes|no|on|off)$/i.test(v) || /^(?:sha|md5|aes|bcrypt|scrypt|argon|pbkdf|rsa|hmac|seed|aria)/i.test(v) ? null
+      : v.length >= 4 && !/^\d+[~\-–]\d+$/.test(v) },
+  { what: "DB 접속 주소", re: /\b(?:jdbc:[a-z0-9]+:|(?:mysql|mariadb|postgres(?:ql)?|sqlserver|oracle|mongodb(?:\+srv)?|redis):\/\/)(\S+)/gdi, judge: () => false },
+  { what: "토큰", re: /(?<![A-Za-z])(?:token|토큰|secret)\s*[:=：]\s*["']?([^\s"',;]{8,})/gdi, judge: () => false },
+];
+function findSecrets(text) {
+  const out = [];
+  String(text || "").split(/\r?\n/).forEach((line, i) => {
+    let hit = null;
+    for (const r of SECRET_RULES) {
+      for (const m of line.matchAll(r.re)) {
+        if (SECRET_POINTER.test(line.slice(m.indices[m.length - 1][0]))) continue;
+        const strong = r.judge ? r.judge(m[m.length - 1]) : true;
+        if (strong !== null && (!hit || (strong && !hit.strong))) hit = { no: i + 1, strong, what: r.what };
+      }
+    }
+    if (hit) out.push(hit);
+  });
+  return out;
 }
 
 // ── 이름 맞추기 ─────────────────────────────────────
@@ -103,7 +136,12 @@ function buildHtml(dir) {
   const board = readJson(path.join(dir, "board.json"));
   const cards = fs.readdirSync(path.join(dir, "tasks")).filter(n => n.endsWith(".json"))
     .map(n => readJson(path.join(dir, "tasks", n))).sort((a, b) => byId(a.id, b.id));
-  const json = JSON.stringify({ takenAt: nowIso(), board, cards }).replace(/</g, "\\u003c");
+  const specs = {};
+  for (const c of cards) {
+    const f = path.join(dir, "specs", String(c.id), "spec.md");
+    if (c.spec && fs.existsSync(f)) specs[c.id] = fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "");
+  }
+  const json = JSON.stringify({ takenAt: nowIso(), board, cards, specs }).replace(/</g, "\\u003c");
   html = html.replace(/(<script type="application\/json" id="snapshot">)[\s\S]*?(<\/script>)/, (m, a, b) => a + json + b);
   fs.writeFileSync(path.join(dir, "board.html"), html);
   fs.copyFileSync(COMMAND, path.join(dir, "board.mjs"));
@@ -253,6 +291,44 @@ function cmdMake(specPath, outOpt) {
   } else if ((pv.items || []).length) {
     console.warn("주의: spec.prototype.dir이 없습니다. 프로토타입 폴더와 여는 파일(entry)을 적어야 AI가 옛 판을 열지 않습니다.");
   }
+  // 명세에 쓸 자료(DDL · 요구사항 등): 절대 경로로 남긴다. 하나면 문자열로 적어도 되고, 폴더면 안의 파일(숨김 빼고 두 단계 깊이까지, 60개까지)로 편다
+  // 명세를 저장한 뒤 명세에 이름이 나온 자료가 바뀌면 카드에 '명세 낡음'이 붙는다
+  if (spec.refs !== undefined) {
+    const base = repo || path.dirname(path.resolve(specPath)), refs = [];
+    const add = (kind, label, p) => { if (!refs.some(r => r.path.toLowerCase() === p.toLowerCase())) refs.push({ kind, label, path: p }); };
+    for (const r of Array.isArray(spec.refs) ? spec.refs : spec.refs ? [spec.refs] : []) {
+      const o = typeof r === "string" ? { path: r } : r || {};
+      if (!o.path) die("refs 항목에 path가 없습니다: " + JSON.stringify(r));
+      const p = path.resolve(base, String(o.path)), kind = String(o.kind || "");
+      let st;
+      try { st = fs.statSync(p); } catch (e) { die(e.code === "ENOENT" || e.code === "ENOTDIR" ? "명세 자료가 없습니다: " + p : "명세 자료를 읽지 못했습니다(" + e.code + "): " + p); }
+      if (st.isFile()) { add(kind, String(o.label || path.basename(p)), p); continue; }
+      if (!st.isDirectory()) die("명세 자료가 파일도 폴더도 아닙니다: " + p);
+      const files = [];
+      const walk = (d, depth) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          if (e.name.startsWith(".") || e.name.startsWith("~$")) continue;   // 숨김 · 오피스 임시 파일
+          if (e.isFile()) files.push(path.join(d, e.name));
+          else if (e.isDirectory() && depth < 2) walk(path.join(d, e.name), depth + 1);
+        }
+      };
+      walk(p, 1);
+      if (!files.length) die("명세 자료 폴더에 파일이 없습니다: " + p);
+      if (files.length > 60) die("명세 자료 폴더의 파일이 " + files.length + "개입니다(60개까지): " + p + "\n볼 파일을 하나씩 적거나 더 좁은 폴더를 적습니다.");
+      for (const f of files) add(kind, path.basename(f), f);
+    }
+    board.refs = refs;
+  }
+  // 개발 DB 구조를 읽는 방법(글만). 접속 정보(비밀번호 · 토큰)는 판에 남기지 않는다
+  if (spec.db !== undefined) {
+    const how = String((spec.db && typeof spec.db === "object" ? spec.db.how : spec.db) || "").trim();
+    const leaks = findSecrets(how);
+    if (leaks.some(x => x.strong)) {
+      die("db.how에 접속 정보(" + leaks.filter(x => x.strong).map(x => x.what).join(" · ") + ")가 보입니다. 읽는 방법만 적고, 비밀번호는 환경 변수나 그 PC의 설정 파일에 둡니다.");
+    }
+    for (const x of leaks) console.warn("주의: db.how에 접속 정보처럼 보이는 값(" + x.what + ")이 있습니다 — 접속 정보면 지웁니다");
+    if (how) board.db = { how }; else delete board.db;
+  }
   writeJson(boardFile, board);
   const { cards, report } = makeCards(spec);
   let added = 0, updated = 0, kept = 0;
@@ -278,6 +354,8 @@ function cmdMake(specPath, outOpt) {
   console.log("작업판: " + dir);
   console.log("카드 " + cards.length + "장 — 새로 " + added + " · 갱신 " + updated + " · 그대로 " + kept + (gone.length ? " · 가져오기 파일에 없는 카드 " + gone.length + "장(지우지 않음): " + gone.map(n => n.slice(0, -5)).join(", ") : ""));
   if (board.prototype) console.log("프로토타입: " + board.prototype.version + " · " + path.join(board.prototype.dir, board.prototype.entry || ""));
+  for (const r of board.refs || []) console.log("명세 자료: " + [r.kind, r.label].filter(Boolean).join(" ") + " · " + r.path);
+  if (board.db && board.db.how) console.log("개발 DB 구조 읽는 법: " + board.db.how);
   if (marked.length) console.log("프로토타입 새 판 " + board.prototype.version + " — 표시를 붙인 카드(진행 중 · 확인 대기): " + marked.join(", "));
   console.log("\n짝 맞춘 결과(ID · 제목 · 화면 · 프로토타입)\n" + report.join("\n"));
   if (repo) {

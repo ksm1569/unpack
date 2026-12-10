@@ -103,6 +103,7 @@ button.primary:hover:not(:disabled) { filter: brightness(1.07); }
 button.cand { background: var(--hold-bg); color: var(--hold); border: 1.5px solid var(--hold); }
 button.cand:hover:not(:disabled) { border-color: var(--hold); filter: brightness(1.06); }
 button.sm { font-size: .8rem; padding: 4px 11px; }
+button.quiet { color: var(--muted); font-weight: 500; }
 .seg { display: inline-flex; background: var(--box); padding: 3px; border-radius: 999px; gap: 2px; }
 .seg button { border: 0; background: transparent; padding: 3px 12px; font-size: .8rem; color: var(--muted); }
 .seg button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
@@ -218,6 +219,29 @@ button.sm { font-size: .8rem; padding: 4px 11px; }
 }
 .toast.warn { background: var(--hold); color: var(--bg); }
 
+/* 명세 */
+.spec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .85rem; }
+.spec-body { display: grid; gap: 10px; font-size: .9rem; line-height: 1.6; min-width: 0; }
+.spec-body p, .spec-body ul, .spec-body ol, .spec-body pre, .spec-body blockquote, .spec-body figure { margin: 0; }
+.spec-body ul, .spec-body ol { padding-left: 20px; display: grid; gap: 2px; }
+.spec-body li > ul, .spec-body li > ol { margin-top: 2px; }
+.spec-body h5, .spec-body h6 { margin: 4px 0 0; font-size: .88rem; }
+.spec-body code { font-family: var(--mono); font-size: .82em; background: var(--box); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+.spec-body pre { background: var(--box); border-radius: 10px; padding: 10px 12px; overflow-x: auto; }
+.spec-body pre code { background: none; padding: 0; font-size: .8rem; }
+.spec-body blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--muted); }
+.spec-sec { border-top: 1px solid var(--line); padding-top: 8px; }
+.spec-sec > summary { cursor: pointer; font-weight: 700; font-size: .92rem; }
+.spec-in { display: grid; gap: 8px; margin-top: 6px; min-width: 0; }
+.spec-body .tbl { overflow-x: auto; }
+.spec-body table { border-collapse: collapse; font-size: .82rem; min-width: 100%; }
+.spec-body th, .spec-body td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+.spec-body th { background: var(--box); font-weight: 700; }
+.spec-fig { display: grid; gap: 4px; }
+.spec-shot { display: block; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--box); }
+.spec-shot img { display: block; width: 100%; height: auto; }
+.spec-fig .cap { font-size: .8rem; color: var(--muted); }
+
 @media (max-width: 1000px) {
   .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .legend { margin-left: 0; }
@@ -271,6 +295,7 @@ const S = {
   mode: "preview", dir: null, tasksDir: null, savedDir: null, timer: 0,
   openId: null, prompt: null, drawn: null, q: "", bundle: "",
   busy: false, polling: false, theme: "auto",
+  specs: snap.specs || {}, specKey: {}, specBusy: {}, specRetry: {},
 };
 for (const c of snap.cards || []) { S.cards[c.id] = c; S.fileOf[c.id] = c.id + ".json"; }
 try { S.theme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { S.theme = "auto"; }
@@ -284,7 +309,11 @@ const openQs = c => (c.questions || []).filter(q => !qAns(q)).length;
 const itemText = x => typeof x === "string" ? x : String((x && (x.text ?? x.name ?? x.title ?? x.what)) ?? JSON.stringify(x));
 const itemDone = x => !!(x && typeof x === "object" && (x.done === true || x.status === "done" || x.pass === true));
 const stLabel = s => STATUS[s] || s || "";
-const chip = (text, cls) => '<span class="chip' + (cls ? " " + cls : "") + '">' + esc(text) + "</span>";
+const chip = (text, cls, title) => '<span class="chip' + (cls ? " " + cls : "") + '"' + (title ? ' title="' + esc(title) + '"' : "") + ">" + esc(text) + "</span>";
+// 사람이 볼 표시: 완료 후보 · 기획 확인 필요 · 프로토타입 새 판 · 명세 낡음
+const isWarn = f => WARN_FLAGS.includes(f) || /^(프로토타입 새 판|명세 낡음)/.test(f);
+const SPEC_STALE = /^명세 낡음/;
+const staleOf = c => { const f = (c.flags || []).find(x => SPEC_STALE.test(x)); return f ? (f.replace(/^명세 낡음\s*—?\s*/, "") || "자료가 바뀜") : ""; };
 const md = d => /^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(5, 10) : d;
 // 받침이 있으면 a(을 · 은), 없으면 b(를 · 는). 숫자는 읽는 소리로 가른다
 function pick(word, a, b) {
@@ -440,7 +469,8 @@ function subLine(c) {
 function cardHtml(c) {
   const chips = [];
   for (const w of (c.bundle && c.bundle.with) || []) chips.push(chip("묶음 " + w));
-  for (const f of c.flags || []) chips.push(chip(f, WARN_FLAGS.includes(f) ? "hold" : ""));
+  for (const f of c.flags || []) chips.push(SPEC_STALE.test(f) ? chip("명세 낡음", "hold", f) : chip(f, isWarn(f) ? "hold" : ""));
+  if (c.spec && !staleOf(c)) chips.push(chip("명세", "", "명세 rev " + (c.spec.rev || 1) + " · " + fmtAt(c.spec.at)));
   if (openQs(c)) chips.push(chip("답 없는 질문 " + openQs(c), "hold"));
   if ((c.commits || []).length) chips.push(chip(commitText(c)));
   const d = wbsDate(c.wbs);
@@ -483,9 +513,14 @@ function actionsHtml(c) {
     b.push(btn("done", "완료로", "cand"));
   }
   if (c.status === "todo") {
-    b.push(btn("doing", "진행 중으로", "primary"), btn("ai", "AI에게 맡기기"));
+    b.push(btn("doing", "진행 중으로", "primary"));
+    // 명세가 있어도 고치게 할 수 있다. 낡지 않았으면 덜 드러나게
+    b.push(btn("spec", c.spec ? "명세 고치게 하기" : "명세 쓰게 하기", c.spec && !staleOf(c) ? "quiet" : ""));
+    b.push(btn("ai", "AI에게 맡기기"));
+    if (c.spec && openQs(c)) h += '<div class="act-note hold">' + esc("답 없는 질문 " + openQs(c) + "개 — 아래 '질문'에 답한 뒤 맡기면 AI가 그 답대로 만듭니다") + "</div>";
   } else if (c.status === "doing") {
     b.push(btn("todo", "할 일로 되돌리기"));
+    if (staleOf(c)) b.push(btn("spec", "명세 고치게 하기"));
   } else if (c.status === "review" && !c.approval) {
     b.push(btn("approve", "확인 — 커밋 허락", "primary"), btn("reject", "반려"));
   } else if (c.status === "review") {
@@ -504,12 +539,167 @@ function actionsHtml(c) {
       + '" aria-pressed="' + (c.assignee === w) + '">' + esc(w) + "</button>").join("") + "</span></div>";
   }
   if (c.status === "doing") h += '<div class="muted small">' + esc("확인 대기로 올리는 일은 AI가 합니다") + "</div>";
-  if (b.length || openQs(c)) h += '<textarea id="memo" rows="2" placeholder="메모 — 반려 · 다시 열기 · 질문 답에는 꼭 적습니다. 다른 버튼에서는 이력에 함께 남습니다"></textarea>';
+  if (b.length || openQs(c)) h += '<textarea id="memo" rows="2" placeholder="메모 — 반려 · 다시 열기 · 질문 답에는 꼭 적습니다. 다른 버튼에서는 이력에 함께 남고, [명세 쓰게 · 고치게 하기]에서는 지시문에 들어갑니다"></textarea>';
   if (S.prompt && S.prompt.id === c.id) {
-    h += '<div class="prompt-box"><div class="sub-h">AI에게 줄 지시문</div><textarea id="prompt" readonly rows="5">' + esc(S.prompt.text) + "</textarea></div>";
+    h += '<div class="prompt-box"><div class="sub-h">' + esc(S.prompt.kind === "spec" ? "AI에게 줄 지시문 — 명세 " + (c.spec ? "고치기" : "쓰기") : "AI에게 줄 지시문") + "</div>"
+      + (S.prompt.note ? '<div class="act-note hold">' + esc(S.prompt.note) + "</div>" : "")
+      + '<textarea id="prompt" readonly rows="' + Math.min(16, Math.max(5, S.prompt.text.split("\n").length + 1)) + '">' + esc(S.prompt.text) + "</textarea></div>";
   }
   if (S.mode !== "connected") h += '<div class="muted small">' + esc("미리보기 — 폴더를 연결해야 저장됩니다") + "</div>";
   return h + "</div>";
+}
+// ── 명세 칸 ─────────────────────────────────────────
+// 연결돼 있으면 명세 파일을 직접 읽는다(스냅숏보다 새것). 다시 저장해 rev · 시각이 바뀌면 다시 읽는다
+// 못 읽으면 스냅숏 글을 쓰고 10초 뒤 다시 읽어 본다(그동안은 읽지 않는다)
+async function loadSpec(id) {
+  const c = S.cards[id];
+  if (!c || !c.spec || !S.dir) return;
+  const key = c.spec.rev + "|" + c.spec.at;
+  if (S.specKey[id] === key || S.specBusy[id] || S.specRetry[id]) return;
+  S.specBusy[id] = true;
+  try {
+    const d = await (await S.dir.getDirectoryHandle("specs")).getDirectoryHandle(id);
+    S.specs[id] = await (await (await d.getFileHandle("spec.md")).getFile()).text();
+    S.specKey[id] = key;
+  } catch (e) {
+    S.specRetry[id] = setTimeout(() => { delete S.specRetry[id]; if (S.openId === id) loadSpec(id); }, 10000);
+  }
+  S.specBusy[id] = false;
+  if (S.openId === id) { S.drawn = null; renderDrawer(); }
+}
+// 그림 · 링크는 명세 폴더(specs/<ID>/) 안의 상대 경로만 받는다
+function specUrl(src, id) {
+  let s = String(src || "").trim().replace(/^<|>$/g, "");
+  try { s = decodeURIComponent(s); } catch (e) { /* 그대로 */ }
+  const parts = s.split(/[\\/]/);
+  if (!s || /^[a-z][a-z0-9+.-]*:/i.test(s) || /^[\\/]/.test(s) || parts.includes("..")) return null;
+  return "specs/" + encodeURIComponent(id) + "/" + parts.map(encodeURIComponent).join("/");
+}
+// 그림 ![설명](파일 "제목") — 파일은 <…>로 감싸도 된다. board.mjs saveSpec과 같은 모양
+const IMG = /!\[([^\]]*)\]\(\s*(?:<([^>]*)>|([^)\s]+))(?:\s+(?:"([^"]*)"|'([^']*)'))?\s*\)/;
+const FIG = new RegExp("^\\s*" + IMG.source + "\\s*$");
+const INLINE = new RegExp("`([^`]+)`|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)|\\*\\*(.+?)\\*\\*|" + IMG.source);
+// 코드 블록 펜스(``` · ~~~, 들여 써도). 닫는 줄은 같은 글자로 같거나 더 길게 — board.mjs specSections와 같은 규칙
+const fenceOf = l => { const m = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(l); return m && !(m[2][0] === "`" && m[3].includes("`")) ? m : null; };
+const fenceEnd = (open, l) => { const m = fenceOf(l); return !!m && m[2][0] === open[2][0] && m[2].length >= open[2].length && !m[3].trim(); };
+function specFig(alt, src, id, rev, title) {
+  const u = specUrl(src, id);
+  if (!u) return '<p class="muted">' + esc("[그림 " + (alt || src) + " — 명세 폴더 밖이라 보이지 않습니다]") + "</p>";
+  return '<figure class="spec-fig"><a class="spec-shot" href="' + esc(u) + '" target="_blank" rel="noopener" title="' + esc(title || "크게 보기") + '"><img src="' + esc(u + "?v=" + rev) + '" alt="' + esc(alt) + '" loading="lazy"></a>'
+    + (alt || title ? '<figcaption class="cap">' + esc(alt || title) + "</figcaption>" : "") + "</figure>";
+}
+function mdInline(s, id, rev) {
+  let out = "", rest = String(s);
+  for (;;) {
+    const m = INLINE.exec(rest);
+    if (!m) return out + esc(rest);
+    out += esc(rest.slice(0, m.index));
+    if (m[1] !== undefined) out += "<code>" + esc(m[1]) + "</code>";
+    else if (m[2] !== undefined) {
+      const href = /^https?:\/\//i.test(m[3]) ? m[3] : /^[a-z]:[\\/]/i.test(m[3]) ? fileHref(m[3]) : specUrl(m[3], id);
+      out += href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(m[2]) + "</a>" : esc(m[2]);
+    } else if (m[4] !== undefined) out += "<strong>" + esc(m[4]) + "</strong>";
+    else {
+      const src = m[6] !== undefined ? m[6] : m[7], u = specUrl(src, id);
+      out += u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc("[그림 " + (m[5] || src) + "]") + "</a>" : esc(m[0]);
+    }
+    rest = rest.slice(m.index + m[0].length);
+  }
+}
+function listHtml(items, inl) {
+  let h = "";
+  const stack = [];
+  for (const it of items) {
+    while (stack.length && it.ind < stack[stack.length - 1].ind) h += "</li></" + stack.pop().tag + ">";
+    const top = stack[stack.length - 1];
+    if (!top || it.ind > top.ind) {
+      const tag = it.num !== undefined ? "ol" : "ul";
+      stack.push({ ind: it.ind, tag: tag });
+      h += "<" + tag + (tag === "ol" && it.num !== "1" ? ' start="' + esc(Number(it.num)) + '"' : "") + ">";
+    } else h += "</li>";
+    h += "<li>" + inl(it.text);
+  }
+  while (stack.length) h += "</li></" + stack.pop().tag + ">";
+  return h;
+}
+// 명세 md 그리기 — 제목 · 목록 · 표 · 코드 · 인용 · 그림 · 굵게 · 링크만. 글은 모두 이스케이프한다
+function mdHtml(text, id, rev) {
+  const L = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  // 표는 구분 줄(|---|---|)에 |가 있을 때만 — '---' 한 줄은 표가 아니다
+  const isSep = l => l.includes("|") && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const isTable = i => L[i].includes("|") && i + 1 < L.length && isSep(L[i + 1]);
+  const isItem = l => /^\s*([-*+]|\d+[.)])\s+/.test(l);
+  const cells = l => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(x => x.trim());
+  const inl = s => mdInline(s, id, rev);
+  let html = "", open = false, i = 0;
+  while (i < L.length) {
+    const line = L[i];
+    if (!line.trim()) { i++; continue; }
+    const fo = fenceOf(line);
+    if (fo) {
+      const buf = [], cut = new RegExp("^ {0," + fo[1].length + "}");
+      for (i++; i < L.length && !fenceEnd(fo, L[i]); i++) buf.push(L[i].replace(cut, ""));
+      i++;
+      html += "<pre><code>" + esc(buf.join("\n")) + "</code></pre>";
+      continue;
+    }
+    const hd = /^(#{1,4})\s+(.*?)\s*#*\s*$/.exec(line);
+    if (hd) {
+      i++;
+      const n = hd[1].length;
+      if (n === 1) continue;   // 맨 위 제목은 서랍 제목과 같아 건너뛴다
+      if (n === 2) {
+        html += (open ? "</div></details>" : "") + '<details class="spec-sec" open><summary>' + inl(hd[2]) + '</summary><div class="spec-in">';
+        open = true;
+      } else html += "<h" + (n + 2) + ">" + inl(hd[2]) + "</h" + (n + 2) + ">";
+      continue;
+    }
+    if (isTable(i)) {
+      const head = cells(line), rows = [];
+      for (i += 2; i < L.length && L[i].includes("|") && L[i].trim(); i++) rows.push(cells(L[i]));
+      html += '<div class="tbl"><table><thead><tr>' + head.map(x => "<th>" + inl(x) + "</th>").join("") + "</tr></thead><tbody>"
+        + rows.map(r => "<tr>" + head.map((_, k) => "<td>" + inl(r[k] || "") + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
+      continue;
+    }
+    const fig = FIG.exec(line);
+    if (fig) { html += specFig(fig[1], fig[2] !== undefined ? fig[2] : fig[3], id, rev, fig[4] !== undefined ? fig[4] : fig[5]); i++; continue; }
+    if (/^\s*>/.test(line)) {
+      const buf = [];
+      for (; i < L.length && /^\s*>/.test(L[i]); i++) buf.push(L[i].replace(/^\s*>\s?/, ""));
+      html += "<blockquote>" + buf.map(inl).join("<br>") + "</blockquote>";
+      continue;
+    }
+    if (isItem(line)) {
+      // 목록을 모으다 코드 블록 펜스를 만나면 목록을 끝낸다
+      const items = [];
+      for (; i < L.length && !fenceOf(L[i]) && (isItem(L[i]) || (items.length && /^\s{2,}\S/.test(L[i]))); i++) {
+        const m = /^(\s*)([-*+]|(\d+)[.)])\s+(.*)$/.exec(L[i]);
+        if (m) items.push({ ind: m[1].replace(/\t/g, "    ").length, num: m[3], text: m[4] });
+        else items[items.length - 1].text += " " + L[i].trim();
+      }
+      html += listHtml(items, inl);
+      continue;
+    }
+    const buf = [line];
+    for (i++; i < L.length && L[i].trim() && !isItem(L[i]) && !fenceOf(L[i]) && !/^(#{1,4}\s|\s*>)/.test(L[i]) && !isTable(i) && !FIG.test(L[i]); i++) buf.push(L[i]);
+    html += "<p>" + buf.map(inl).join("<br>") + "</p>";
+  }
+  return html + (open ? "</div></details>" : "");
+}
+// 명세 칸: 저장 때 판 · 낡음 표시와 명세 본문(캡처 포함)
+function specSec(c) {
+  const box = body => '<section class="dsec" id="spec-sec"><h3>명세</h3>' + body + "</section>";
+  const sp = c.spec;
+  if (!sp) return box('<p class="muted">' + esc(c.status === "done" ? "없음"
+    : "아직 없습니다 — [명세 쓰게 하기]로 AI에게 착수 점검(화면 캡처 · 동작 규칙 · DB · 정할 것 · 단계)을 맡깁니다") + "</p>");
+  if (S.mode === "connected") loadSpec(c.id);
+  const stale = staleOf(c), text = S.specs[c.id], rel = sp.path || "specs/" + c.id + "/spec.md";
+  let h = '<div class="spec-head">' + chip("rev " + (sp.rev || 1)) + '<span class="muted">' + esc([fmtAt(sp.at), sp.by, sp.prototype ? "판 " + sp.prototype : ""].filter(Boolean).join(" · "))
+    + '</span> <a href="' + esc(specUrl("spec.md", c.id)) + '" target="_blank" rel="noopener">spec.md</a></div>';
+  if (stale) h += '<div class="act-note hold">' + esc("낡음: " + stale) + "</div>";
+  h += text ? '<div class="spec-body">' + mdHtml(text, c.id, sp.rev || 1) + "</div>"
+    : '<p class="muted">' + esc(S.specBusy[c.id] ? "읽는 중…" : rel + " 을 읽지 못했습니다") + "</p>";
+  return box(h);
 }
 function drawerHtml(c) {
   const none = '<span class="muted">없음</span>';
@@ -561,19 +751,21 @@ function drawerHtml(c) {
       + (pr.version && pr.version !== S.board.prototype.version ? ' <span class="muted">이 짝은 ' + esc(pr.version) + " 기준</span>" : "")) : "")
     + "</dl>" : '<p class="muted">프로토타입에서 짝을 찾지 못했습니다</p>');
 
+  h += specSec(c);
+
   const cm = c.commits || [];
-  h += sec("커밋", cm.length ? ul("plain", cm.map(x => "<li><code>" + esc(x.hash) + "</code> " + esc(x.subject) + " "
+  const secCommits = sec("커밋", cm.length ? ul("plain", cm.map(x => "<li><code>" + esc(x.hash) + "</code> " + esc(x.subject) + " "
     + chip(x.pushed ? "push됨" : "push 안 됨", x.pushed ? "pass" : "") + "</li>")) : '<p class="muted">없음</p>');
 
   const hs = c.hints || [];
-  h += sec("힌트", hs.length ? ul("list", hs.map(x => "<li>" + esc(x) + "</li>")) : '<p class="muted">없음</p>');
+  const secHints = sec("힌트", hs.length ? ul("list", hs.map(x => "<li>" + esc(x) + "</li>")) : '<p class="muted">없음</p>');
 
   const cr = c.criteria || [], st = c.stages || [];
   const li = x => '<li class="' + (itemDone(x) ? "done" : "") + '"><span class="mark">' + (itemDone(x) ? "✓" : "·") + "</span><span>" + esc(itemText(x)) + "</span></li>";
   h += sec("완료 기준 · 단계", cr.length || st.length
     ? (cr.length ? '<div class="sub-h">완료 기준</div>' + ul("checks", cr.map(li)) : "")
       + (st.length ? '<div class="sub-h">' + esc("단계 " + st.filter(itemDone).length + "/" + st.length) + "</div>" + ul("checks", st.map(li)) : "")
-    : '<p class="muted">착수 때 AI가 프로토타입을 보고 채웁니다</p>');
+    : '<p class="muted">명세를 저장하면 채워집니다(명세 없이 맡기면 착수 때 AI가 적습니다)</p>');
 
   const qs = c.questions || [];
   h += sec("질문", qs.length ? ul("plain", qs.map((q, i) => "<li>" + esc(qText(q))
@@ -581,6 +773,8 @@ function drawerHtml(c) {
     + (qAns(q) ? '<div class="muted">' + esc("답: " + qAns(q)) + "</div>"
       : " " + chip("답 없음", "hold") + ' <button type="button" class="sm" data-act="answer" data-q="' + i + '">메모로 답하기</button>')
     + "</li>")) : '<p class="muted">없음</p>');
+
+  h += secHints + secCommits;
 
   const ev = c.evidence || [];
   if (ev.length) h += sec("근거", ul("list", ev.map(x => {
@@ -811,6 +1005,7 @@ async function dropLock(id) {
 async function act(kind, el) {
   const c = S.openId ? S.cards[S.openId] : null;
   if (!c) return;
+  if (kind === "spec") return copySpecPrompt(c);
   if (kind === "ai") {
     // 연결돼 있으면 담당을 AI로 바꿔 두고(next가 집을 수 있게) 지시문을 복사한다
     if (S.mode === "connected" && c.status === "todo" && c.assignee !== "AI") {
@@ -867,18 +1062,43 @@ async function act(kind, el) {
   if ((kind === "todo" || kind === "done") && await dropLock(c.id)) msg += " · locks/" + c.id + ".lock을 지웠습니다";
   say(msg);
 }
-async function copyPrompt(c) {
-  const dir = String(S.board.boardPath || "(작업판 폴더)").replace(/\\/g, "/").replace(/\/$/, "");
-  const cmd = 'node "' + dir + '/board.mjs"';
-  const text = "작업판 카드 " + c.id + "(" + c.title + ")" + pick(c.title, "을", "를") + " 맡아 줘.\n"
-    + "먼저 " + cmd + " start " + c.id + " 를 실행하고, 나오는 순서대로 해 줘.\n"
-    + "끝나면 look 리포트와 검사 결과를 근거로 붙여 확인 대기로 올리고(review), 내 확인을 기다려(wait).\n"
-    + "커밋은 내가 커밋 허락을 누른 뒤에 하고, 완료는 내가 확인한 뒤 바꾼다.";
-  S.prompt = { id: c.id, text: text };
+const boardDirOf = () => String(S.board.boardPath || "(작업판 폴더)").replace(/\\/g, "/").replace(/\/$/, "");
+// 구현 지시문: 명세가 있으면 경로 · 기준 판 · 요약만 넣는다. 전문은 start가 보여 준다(지시문 사본이 낡지 않게)
+function copyPrompt(c) {
+  const dir = boardDirOf(), cmd = 'node "' + dir + '/board.mjs"', sp = c.spec, stale = staleOf(c);
+  const L = ["작업판 카드 " + c.id + "(" + c.title + ")" + pick(c.title, "을", "를") + " 맡아 줘.",
+    "먼저 " + cmd + " start " + c.id + " 를 실행하고, 나오는 순서대로 해 줘."];
+  if (sp) {
+    L.push("명세: " + dir + "/" + (sp.path || "specs/" + c.id + "/spec.md") + " (" + [sp.prototype ? "프로토타입 " + sp.prototype + " 기준" : "", fmtAt(sp.at) + " 저장"].filter(Boolean).join(" · ")
+      + ") — 끝까지 읽고 그대로 만들고, 명세와 다른 것을 찾으면 ask로 물어 줘.");
+    if (stale) L.push("주의: 명세가 낡았다(" + stale + ") — 바뀐 곳부터 확인해 명세를 고쳐 줘.");
+    if ((sp.summary || []).length) L.push("명세 요약", ...sp.summary.map(s => "- " + s));
+  }
+  L.push("끝나면 look 리포트와 검사 결과를 근거로 붙여 확인 대기로 올리고(review), 내 확인을 기다려(wait).",
+    "커밋은 내가 커밋 허락을 누른 뒤에 하고, 완료는 내가 확인한 뒤 바꾼다.");
+  return putPrompt(c, L.join("\n"), "ai");
+}
+// 명세 쓰기 · 고치기 지시문: 볼 자료 · 순서 · 틀은 spec 명령이 보여 준다. 메모 칸에 적은 글은 '고칠 점'으로 넣는다
+// 진행 중 카드는 맡은 AI가 명세를 고쳐 저장한 뒤 구현을 이어 가게 한다(그 AI 창에 붙여 넣는다)
+function copySpecPrompt(c) {
+  const dir = boardDirOf(), cmd = 'node "' + dir + '/board.mjs"', stale = staleOf(c), file = dir + "/specs/" + c.id + "/spec.md";
+  const memoEl = $("#memo"), memo = memoEl ? memoEl.value.trim() : "", doing = c.status === "doing", ag = c.agent || {};
+  const L = ["작업판 카드 " + c.id + "(" + c.title + ")의 명세를 " + (c.spec ? "고쳐" : "써") + " 줘" + (doing ? "." : "(착수 점검)."),
+    "먼저 " + cmd + " spec " + c.id + " 를 실행하고, 나오는 자료 · 순서 · 틀대로 해 줘."];
+  if (stale) L.push("바뀐 곳: " + stale);
+  if (memo) L.push((c.spec ? "고칠 점: " : "참고할 점: ") + memo);
+  if (doing) L.push("명세 " + file + " 를 고쳐 " + cmd + " spec " + c.id + " --save 한 뒤 구현을 이어서 해 줘.");
+  else L.push("명세는 " + file + " 에 쓰고 " + cmd + " spec " + c.id + " --save 로 저장해 줘. 카드 상태는 바꾸지 마.");
+  L.push("개발 DB는 구조(테이블 · 칼럼 정의)와 코드 표만 보고, 업무 데이터 행은 읽지 마. 접속 정보는 명세에도 채팅에도 적지 마.");
+  if (!doing) L.push("다 되면 내가 작업판에서 명세를 보고 질문에 답한 뒤 구현을 맡길게.");
+  return putPrompt(c, L.join("\n"), "spec", doing ? "이 카드를 맡은 AI 창에 붙여 넣습니다" + (ag.cwd ? " — 작업 폴더 " + ag.cwd : "") : "");
+}
+async function putPrompt(c, text, kind, note) {
+  S.prompt = { id: c.id, text: text, kind: kind, note: note || "" };
   renderDrawer();
   try {
     await navigator.clipboard.writeText(text);
-    say("지시문을 복사했습니다");
+    say("지시문을 복사했습니다" + (note ? " — " + note : ""));
   } catch (e) {
     const ta = $("#prompt");
     if (ta) { ta.focus(); ta.select(); }
