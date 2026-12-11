@@ -2176,6 +2176,32 @@ async function cmdWrite(args) {
   const kept = adds.official.filter(o => o.keep === true).length;
   if (kept) console.log("  물어본 것 중 공식 도메인 그대로 " + kept + "건(keep)");
   if (checked.renamed.length) console.log("  이름 바뀜 " + checked.renamed.length + "건(화면 이름 → 문서 이름): " + checked.renamed.map(x => x.from + " → " + x.to).join(", "));
+  // 설계서 · 프로토타입 보정 목록: 화면 이름(from)과 다르게 정한 항목을 문서 옆 설계서보정목록.md에 쓰기마다 한 절씩 덧붙인다(앞 절은 고치지 않는다).
+  // 종류 · 이유는 저장하지 않고, 화면 이름을 find처럼 다시 찾아 같은 이름 후보의 '이름 바뀜' 근거로 정한다(근거가 없으면 AI가 정한 것)
+  X.rules = rulesOf(db);
+  const classWhy = /^형식단어 '[^']+'(을|를) 붙임$|^끝 '.+'(을|를) 형식단어 '[^']+'(으로|로)$|^사업 규칙 |^'비밀번호' → '암호화비밀번호'/;
+  const fix = [], cell = s => str(s).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
+  for (const o of adds.terms.concat(adds.official)) {
+    const name = str(o.name).trim(), t = adds.terms.includes(o) ? o : (X.termByName.get(nkey(name)) || [])[0] || {};
+    // 화면 이름마다 draft가 남긴 제 근거(sourceOf)를 쓰고, 없으면 근거 전체
+    const froms = str(o.from).split(",").map(s => s.trim()), at = o.sourceOf && typeof o.sourceOf === "object" ? o.sourceOf : {};
+    for (const f of froms) {
+      if (!f || nkey(f) === nkey(name)) continue;
+      const src = Object.keys(at).length ? str(at[f]).trim() || "(근거 없음)" : str(o.source).trim();
+      const r = ruleFind(X, findOne(X, f));
+      const hit = [r.renamed && { name: r.renamed.to, renamed: r.renamed }].concat(r.candidates || [], r.suggest || []).find(x => x && x.renamed && x.renamed.why.length && nkey(x.name) === nkey(name));
+      const why = hit ? hit.renamed.why : [];
+      fix.push([src, f, name, str(t.abbr).trim(), !why.length ? "AI가 정함" : why.every(w => classWhy.test(w)) ? "형식단어 붙임" : "표준 단어로 바꿈", why.length ? why.join(", ") : "화면 뜻에 맞춰 정함"]);
+    }
+  }
+  if (fix.length) {
+    fix.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const fixFile = path.join(path.dirname(file), "설계서보정목록.md");
+    const sec = "\n## " + version + " · " + localDate() + " (공통표준 " + (replacing || !exists ? toLabel : fromLabel) + ")\n\n| 위치 | 화면 이름 | 표준 용어 | 약어 | 종류 | 이유 |\n|---|---|---|---|---|---|\n" + fix.map(x => "| " + x.map(cell).join(" | ") + " |").join("\n") + "\n";
+    try { fs.writeFileSync(fixFile, "# 설계서 · 프로토타입 보정 목록\n\n데이터표준문서(dict)가 화면 이름과 다르게 정한 항목이다. 설계서 · 프로토타입의 항목명을 표준 용어로 맞춘다. '형식단어 붙임'은 저장 방식을 붙인 이름이라 화면에 보이는 문구는 그대로 둬도 된다.\n" + sec, { flag: "wx" }); }
+    catch (err) { if (err.code !== "EEXIST") throw err; fs.appendFileSync(fixFile, sec); }
+    console.log("  보정 목록: " + fixFile + " (" + fix.length + "건 덧붙임)");
+  }
   if (exists && !replacing) {
     const replaced = KINDS.reduce((n, k) => n + counts[k].replaced, 0);
     console.log("  있던 행 · 번호 · 메모는 그대로 두고 새 행을 뒤에 붙였습니다" + (replaced ? "(override " + replaced + "건은 같은 이름의 공식 행 자리에서 바꿈)" : ""));
@@ -2454,11 +2480,20 @@ function cmdDraft(args) {
     const r = ruleFind(X, findOne(X, input)), cs = candsOf(r), c0 = cs[0], o = c0 ? c0.o : null, rn = r.renamed || (o && o.renamed);
     const exact = (r.match === "official" || r.match === "add") && r.term.src !== "edition";
     const sure = !exact && c0 && c0.isTerm && rn && rn.why.length > 0 && rn.why.every(w => SURE.test(w)) && (!!r.term || r.suggest.length === 1);
-    const e = { name: o ? o.name : input };
+    const e = { name: o ? o.name : input }, src = str(item.reason).trim();
     if (nkey(e.name) !== nkey(input)) e.from = input;
-    // 다른 화면 이름이 같은 이름으로 바뀌면(휴대폰번호 · 핸드폰번호 → 휴대전화번호) 한 항목으로 두고 from을 잇는다
+    // 근거(source)는 모든 항목에 단다 — write가 설계서보정목록.md의 위치로 쓴다
+    if (src) e.source = src;
+    // 화면 이름마다 제 근거를 따로 남긴다(합칠 때 위치가 엉뚱한 이름과 짝지어지지 않게)
+    if (src && e.from) e.sourceOf = { [e.from]: src };
+    // 다른 화면 이름이 같은 이름으로 바뀌면(휴대폰번호 · 핸드폰번호 → 휴대전화번호) 한 항목으로 두고 from · source를 잇는다
     const dup = byName.get(nkey(e.name));
-    if (dup) { if (e.from) dup.from = dup.from ? dup.from + ", " + e.from : e.from; continue; }
+    if (dup) {
+      if (e.from) dup.from = dup.from ? dup.from + ", " + e.from : e.from;
+      if (e.from && src) dup.sourceOf = Object.assign(dup.sourceOf || {}, { [e.from]: src });
+      if (src && !str(dup.source).split(", ").includes(src)) dup.source = dup.source ? dup.source + ", " + src : src;
+      continue;
+    }
     byName.set(nkey(e.name), e);
     const keyish = r.notes.some(n => n.startsWith("키 번호("));   // 키 번호인지 볼 것(ruleFind: rules.key가 있고 도메인 분류가 번호 · 일련번호)
     if (keyish) keys.push(e.name);
@@ -2486,13 +2521,11 @@ function cmdDraft(args) {
       const b = briefOf(X, r), notes = (b.notes || []).filter(n => !n.startsWith("물어볼 것: "));
       e.decide = b.cands || [];
       if (notes.length) e.notes = notes;
-      if (str(item.reason).trim()) e.source = str(item.reason).trim();
       decide++;
     }
     // 정할 것과 키 번호인지 볼 것은 한 줄씩 모아 요약 뒤에 낸다(이름 (근거) → 1) 후보 | 2) … · 키?). 공식 용어로 정해진 것에도 키 번호 알림을 단다
     if (keyish && !e.decide) e.notes = r.notes.filter(n => n.startsWith("키 번호("));
     if (e.decide || keyish) {
-      const src = str(item.reason).trim();
       todo.push("- " + input + (src ? " (" + (src.length > 40 ? src.slice(0, 40) + "…" : src) + ")" : "") + " → " + (e.decide ? e.decide.map((x, i) => (i + 1) + ") " + x).join(" | ") : candText(c0)) + (keyish ? " · 키?" : ""));
     }
   }
@@ -2512,7 +2545,7 @@ function cmdDraft(args) {
   console.log("읽은 문서: " + (X.doc ? X.doc.file + (X.doc.version ? " " + X.doc.version : "") : "없음 — 새 문서 기준으로 초안을 만들었다"));
   console.log("요약: 자동 " + same + " · 이름 바뀜 " + moved + " · 물어볼 것 " + asked + " · 정할 것 " + decide);
   if (todo.length) {
-    const head = "정할 것 " + decide + " · 키 번호인지 볼 것 " + keys.length + " — 1)로 채워 두었다. 다른 후보면 항목을 고치고(그때는 ask · proposal도 지운다), 키 번호면 \"key\": true를 적고, decide · notes · source를 지운다", body = todo.join("\n");
+    const head = "정할 것 " + decide + " · 키 번호인지 볼 것 " + keys.length + " — 1)로 채워 두었다. 다른 후보면 항목을 고치고(그때는 ask · proposal도 지운다), 키 번호면 \"key\": true를 적고, decide · notes를 지운다(source는 보정 목록의 위치라 남긴다)", body = todo.join("\n");
     if (body.length <= 12000) console.log(head + ":\n" + body);
     else { const txt = out.replace(/(\.json)?$/i, "-todo.txt"); fs.writeFileSync(txt, head + ":\n" + body + "\n"); console.log(head + " — 한 줄씩 적은 목록: " + txt); }
   }
