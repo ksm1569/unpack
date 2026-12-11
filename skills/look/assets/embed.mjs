@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
@@ -123,11 +123,35 @@ else {
 writeFileSync(htmlPath, html, "utf8");
 
 // 3. 임시 캡처 폴더 정리(--clean)
+// fs.rmSync는 쓰지 않는다. Node 24 · 코드페이지 949인 Windows에서는 경로에 한글이 있으면
+// 예외도 출력도 없이 프로세스가 끝난다. 하나씩 지우는 unlink · rmdir는 괜찮다.
+// 링크(심볼릭 링크 · 정션)는 따라 들어가지 않고 링크만 지운다.
+function removePath(p) {
+  const st = lstatSync(p, { throwIfNoEntry: false });
+  if (!st) return;
+  if (st.isDirectory()) {
+    for (const name of readdirSync(p)) removePath(join(p, name));
+    rmdirSync(p);
+  } else {
+    unlinkSync(p);
+  }
+}
+// 지우는 곳은 지금 폴더 안쪽만이다. 지금 폴더 자신 · 위 폴더 · 다른 드라이브는 건너뛴다(Windows의 relative는 대소문자를 가리지 않는다).
+// 중간 폴더가 링크(정션)여도 실제 위치로 따진다: 부모 폴더를 realpath로 푼다(대상 자신이 링크면 링크만 지운다)
 for (const dir of cleanDirs) {
   const target = resolve(dir);
-  const cwd = resolve(process.cwd());
-  if (target !== cwd && target.length > 8 && existsSync(target)) {
-    rmSync(target, { recursive: true, force: true });
+  let real = target;
+  try { real = join(realpathSync(dirname(target)), basename(target)); } catch (_) { /* 부모가 없으면 지울 것도 없다 */ }
+  const rel = relative(realpathSync(process.cwd()), real);
+  if (!rel || rel.split(sep)[0] === ".." || isAbsolute(rel)) {
+    console.error("지금 폴더 안이 아니라서 지우지 않았다: " + target);
+  } else if (existsSync(target)) {
+    try {
+      removePath(target);
+    } catch (e) {
+      // HTML은 이미 다 썼으니 정리에 실패해도 멈추지 않는다
+      console.error("임시 캡처 폴더를 다 지우지 못했다(HTML은 만들었다): " + target + " · " + e.message);
+    }
   }
 }
 
