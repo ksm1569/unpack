@@ -23,7 +23,7 @@ const RETRY_MS = 60 * 60 * 1000;    // 확인에 실패하면 1시간 뒤에 다
 const KINDS = ["terms", "words", "domains"];
 const KIND_NAME = { terms: "용어", words: "단어", domains: "도메인" };
 const DATASET = { terms: "15156379", words: "15156439", domains: "15156442" };
-const BOOL = new Set(["json", "full"]);
+const BOOL = new Set(["json", "full", "open"]);
 
 // 공공데이터포털 원본 CSV 머리글과, 프로그램 안에서 부르는 칸 이름
 const CSV_HEADERS = {
@@ -1387,10 +1387,13 @@ function readAdditions(file) {
   try { a = readJsonFile(path.resolve(file)); }
   catch (e) { stop("추가 파일을 읽지 못했습니다 — " + file + " · " + e.message); }
   const out = {};
-  for (const k of ["words", "domains", "terms", "history", "official"]) {
+  // questions(사용자에게 물을 것) · decided(AI가 그림을 보고 정한 것) · docs(문서 지도)는 shot · ask · check가 읽는다. write는 이 셋을 쓰지 않는다
+  for (const k of ["words", "domains", "terms", "history", "official", "questions", "decided"]) {
     if (a[k] !== undefined && !Array.isArray(a[k])) stop("추가 파일의 " + josa(k, "은", "는") + " 배열로 적습니다");
     out[k] = (a[k] || []).filter(x => x && typeof x === "object");
   }
+  if (a.docs !== undefined && (!a.docs || typeof a.docs !== "object" || Array.isArray(a.docs))) stop("추가 파일의 docs는 { \"문서 라벨\": \"저장소 기준 경로\" } 객체로 적습니다");
+  out.docs = a.docs || {};
   return out;
 }
 // 이름(nkey)이 단어들을 차례로 이은 것인지: 단어마다 이름 · 이음동의어 · 금칙어 중 하나로 맞으면 된다
@@ -1509,6 +1512,9 @@ function proposalOf(X, o, rules, pool) {
   if (!cs.length) return null;
   const to = cs[0].to, term = { name: hit.name };
   if (str(o.from).trim()) term.from = str(o.from).trim();
+  // 보정 목록의 위치(source · sourceOf)도 옮긴다(override로 옮긴 행도 위치가 비지 않게)
+  if (str(o.source).trim()) term.source = str(o.source).trim();
+  if (o.sourceOf && typeof o.sourceOf === "object") term.sourceOf = o.sourceOf;
   for (const f of ["desc", "abbr", "allowed", "codeName", "org", "synonyms"]) if (str(hit[f]).trim()) term[f] = str(hit[f]).trim();
   Object.assign(term, { domain: to.name, reason: "사업 규칙 rules." + cs[0].rule + "에 맞춰 도메인 " + hit.domain + " → " + to.name, override: true });
   if (cs.some(c => c.rule === "key")) term.key = true;
@@ -1521,6 +1527,8 @@ function checkAdditions(X, adds, dbs, rules) {
   // draft가 단 정할 것(decide)이 남아 있으면 오류다(write도 쓰지 않는다)
   for (const [k, label] of [["words", "단어"], ["domains", "도메인"], ["terms", "용어"], ["official", "공식 용어"]])
     for (const a of adds[k]) if (a.decide !== undefined) E(label + " '" + str(a.name).trim() + "'", "정할 것(decide)이 남았다 — 후보에서 골라 항목을 고치고 decide를 지운다");
+  // 사용자에게 물을 것(questions)이 남아도 오류다(write도 쓰지 않는다). decided(AI가 정한 것) · docs(문서 지도)는 기록이라 오류가 아니다
+  if (adds.questions && adds.questions.length) E("questions " + adds.questions.map((q, i) => str(q.id).trim() || "#" + (i + 1)).join(" · "), "사용자에게 물을 것(questions)이 남았다 — dict ask로 묻고 답을 반영한 뒤 지운다");
   // 물어볼 것의 답(official의 answer): keep이면 공식 도메인 그대로(keep: true), override면 제안(proposalOf)대로 같은 이름의 override 용어로 옮긴다(새 도메인이면 domains에도).
   // check와 write가 같이 쓰니 adds를 여기서 고친다(write는 고친 adds로 쓴다)
   const answered = new Set();
@@ -1616,14 +1624,14 @@ function checkAdditions(X, adds, dbs, rules) {
   // 공식 용어를 그대로 쓴 항목(official): 사전 · 문서에 있는 용어여야 한다. 화면 이름(from)과 다르면 renamed에 모은다(문서에는 쓰지 않고 write가 개수만 센다).
   // 공식 용어도 사업 규칙 · 비밀번호 기준과 견주되 경고가 아니라 사용자에게 물을 것(ask)으로 모아, 규칙 · 바꿀 도메인별로 한 줄에 묶는다(askLines).
   // 사용자가 공식 도메인을 그대로 쓰기로 했거나(keep: true) 같은 이름의 override 용어가 있으면 묻지 않는다. 문서에 추가된 용어는 이미 정한 것이라 넘어간다(override는 공식 용어에만 쓴다)
-  const ask = [], proposals = [], overridden = new Set(adds.terms.filter(t => t.override === true).map(t => nkey(t.name)));
+  const ask = [], keyAsk = [], proposals = [], overridden = new Set(adds.terms.filter(t => t.override === true).map(t => nkey(t.name)));
   for (const o of adds.official) {
     const name = str(o.name).trim(), from = str(o.from).trim(), hit = (X.termByName.get(nkey(name)) || [])[0];
     if (!hit) E("공식 용어 '" + name + "'", "사전 · 문서에 없는 용어다 — 조합이면 terms에 적는다");
     if (from && nkey(from) !== nkey(name)) renamed.push({ from, to: name });
     const dom = hit && hit.src !== "add" && o.keep !== true && !overridden.has(nkey(name)) ? X.domainByName.get(nkey(hit.domain)) : null;
     const cs = dom ? ruleClash(nkey(hit.name), hit.abbr.trim().toUpperCase().split("_"), Object.assign({}, hit, { key: o.key === true }), dom, rules, pool) : [];
-    for (const c of cs) ask.push({ name: hit.name, dom: hit.domain, c });
+    for (const c of cs) ask.push({ name: hit.name, dom: hit.domain, c, o });
     // 답이 없는 물어볼 것은 오류다(write도 쓰지 않는다). 바로 답하게 제안(override 용어 · 새 도메인)을 proposals에 낸다
     if (cs.length) {
       const p = proposalOf(X, o, rules, pool);
@@ -1632,12 +1640,14 @@ function checkAdditions(X, adds, dbs, rules) {
     } else if (hit && hit.src !== "add" && o.keep !== true && typeof o.key !== "boolean" && !overridden.has(nkey(name)) && o.proposal && o.proposal.key === true && nkey(str(o.proposal.name)) === nkey(name)) {
       // draft가 '(키 번호면)'으로 물은 것: 키인지 답이 없으면 오류다(키면 key: true와 answer, 아니면 key: false나 answer: keep)
       E("공식 용어 '" + name + "'", "키 번호인지 답이 없다(draft의 '(키 번호면)' 물어볼 것) — 키 번호면 \"key\": true와 \"answer\"를 적고, 아니면 \"key\": false나 \"answer\": \"keep\"을 적는다");
+      keyAsk.push(o);
     }
   }
   for (const h of adds.history) {
     if (!str(h.item).trim() || !str(h.kind).trim()) W("변경이력", "item · kind가 빈 줄이 있다: " + JSON.stringify(h));
   }
-  return { errors, warnings, renamed, ask: askLines(ask, rules), asked: ask.length, proposals };
+  // askItems(항목 o · 규칙 c) · keyItems('(키 번호면)' 항목)는 ask가 카드를 만들 때 쓴다
+  return { errors, warnings, renamed, ask: askLines(ask, rules), asked: ask.length, proposals, askItems: ask, keyItems: keyAsk };
 }
 
 // ── 문서 쓰기 ────────────────────────────────────────
@@ -2181,6 +2191,12 @@ async function cmdWrite(args) {
   X.rules = rulesOf(db);
   const classWhy = /^형식단어 '[^']+'(을|를) 붙임$|^끝 '.+'(을|를) 형식단어 '[^']+'(으로|로)$|^사업 규칙 |^'비밀번호' → '암호화비밀번호'/;
   const fix = [], cell = s => str(s).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
+  // AI가 그림을 보고 정한 것(decided)은 그 이유(why)를 보정 목록의 이유로 쓴다. items는 '이름=화면 글자'일 수 있어 '=' 앞만 본다
+  const decidedWhy = new Map();
+  for (const d of adds.decided || []) for (const it of Array.isArray(d.items) ? d.items : []) {
+    const k = nkey(str(it).split("=")[0]);
+    if (k && str(d.why).trim() && !decidedWhy.has(k)) decidedWhy.set(k, str(d.why).trim());
+  }
   for (const o of adds.terms.concat(adds.official)) {
     const name = str(o.name).trim(), t = adds.terms.includes(o) ? o : (X.termByName.get(nkey(name)) || [])[0] || {};
     // 화면 이름마다 draft가 남긴 제 근거(sourceOf)를 쓰고, 없으면 근거 전체
@@ -2190,8 +2206,13 @@ async function cmdWrite(args) {
       const src = Object.keys(at).length ? str(at[f]).trim() || "(근거 없음)" : str(o.source).trim();
       const r = ruleFind(X, findOne(X, f));
       const hit = [r.renamed && { name: r.renamed.to, renamed: r.renamed }].concat(r.candidates || [], r.suggest || []).find(x => x && x.renamed && x.renamed.why.length && nkey(x.name) === nkey(name));
-      const why = hit ? hit.renamed.why : [];
-      fix.push([src, f, name, str(t.abbr).trim(), !why.length ? "AI가 정함" : why.every(w => classWhy.test(w)) ? "형식단어 붙임" : "표준 단어로 바꿈", why.length ? why.join(", ") : "화면 뜻에 맞춰 정함"]);
+      let why = hit ? hit.renamed.why : [];
+      // 후보에 근거가 없어도 화면 이름 뒤에 형식단어 하나만 붙였으면(교육대상 → 교육대상명) '형식단어 붙임'으로 본다
+      if (!why.length && nkey(name).startsWith(nkey(f))) {
+        const rest = nkey(name).slice(nkey(f).length), cw = rest ? (X.wordByName.get(rest) || []).find(w => w.classWord === "Y") : null;
+        if (cw) why = ["형식단어 " + josa("'" + cw.name + "'", "을", "를") + " 붙임"];
+      }
+      fix.push([src, f, name, str(t.abbr).trim(), !why.length ? "AI가 정함" : why.every(w => classWhy.test(w)) ? "형식단어 붙임" : "표준 단어로 바꿈", why.length ? why.join(", ") : decidedWhy.get(nkey(f)) || decidedWhy.get(nkey(name)) || "화면 뜻에 맞춰 정함"]);
     }
   }
   if (fix.length) {
@@ -2463,10 +2484,12 @@ function cmdCheck(args) {
 const SURE = /^형식단어 '(?!(여부|명|내용)')[^']+'(을|를) 붙임$|^끝 '.+'(을|를) 형식단어 '(?!여부')[^']+'(으로|로)$|\((이음동의어|금칙어|흔한 말)\)$|^용어 '.+'의 이음동의어$/;
 function cmdDraft(args) {
   const file = args.pos[0] || stop("항목 파일을 적습니다: draft <items.json>");
-  let list;
+  let list, docs;
   try { list = readJsonFile(path.resolve(file)); } catch (e) { stop("항목 파일을 읽지 못했습니다 — " + file + " · " + e.message); }
-  if (list && !Array.isArray(list)) list = list.items;
+  // { "docs": { "문서 라벨": "저장소 기준 경로" }, "items": [...] } 꼴도 받는다. docs(문서 지도)는 additions 맨 위로 옮긴다(shot · ask가 근거의 라벨로 파일을 찾는다)
+  if (list && !Array.isArray(list)) { docs = list.docs; list = list.items; }
   if (!Array.isArray(list)) stop("항목 파일은 [{ \"name\": \"가입일\", \"reason\": \"근거\", \"desc\": \"설명\" }] 배열로 적습니다");
+  if (docs != null && (typeof docs !== "object" || Array.isArray(docs))) stop("항목 파일의 docs는 { \"문서 라벨\": \"저장소 기준 경로\" } 객체로 적습니다");
   const t = findTop(process.cwd());
   const want = path.resolve(one(args.opt, "out") || (t ? path.join(t.top, "unpack", "dict", "additions.json") : stop("저장소 밖에서는 --out으로 초안 파일을 적습니다")));
   const X = loadDict(args.opt);
@@ -2531,7 +2554,8 @@ function cmdDraft(args) {
   }
   adds.domains = [...doms.values()];
   const rows = v => v.length ? "[\n" + v.map(x => "    " + JSON.stringify(x)).join(",\n") + "\n  ]" : "[]";
-  const text = "{\n" + Object.keys(adds).map(k => "  " + JSON.stringify(k) + ": " + rows(adds[k])).join(",\n") + "\n}\n";
+  const head = docs && Object.keys(docs).length ? "  \"docs\": " + JSON.stringify(docs, null, 2).replace(/\n/g, "\n  ") + ",\n" : "";
+  const text = "{\n" + head + Object.keys(adds).map(k => "  " + JSON.stringify(k) + ": " + rows(adds[k])).join(",\n") + "\n}\n";
   // 있던 파일은 덮어쓰지 않는다: 없을 때만 만드는 쓰기(wx)로 쓰고, 있으면 -2, -3 …을 붙여 다시 쓴다(보고 쓰는 사이에 다른 쓰기가 끼어도 잃지 않게)
   fs.mkdirSync(path.dirname(want), { recursive: true });
   let out = want;
@@ -2551,6 +2575,324 @@ function cmdDraft(args) {
   }
   return 0;
 }
+// ── 그림으로 묻기(shot · ask) ─────────────────────────
+// 정할 것이 생기면 화면설계서(pptx) · 프로토타입(HTML)에서 그 항목이 있는 곳을 찍어 빨간 상자로 보인다. 찍기와 look 페이지 만들기는 shot.mjs가 한다.
+// 근거(source · items.json의 reason)는 " · "로 나뉜 조각마다 '<라벨> p.<n>[, <n>…]'(슬라이드 · PDF 쪽)이거나 '[<라벨> ]<경로>:<줄>'(HTML)이다.
+// 쪽은 P.37 · pp.37 · p.37-38(범위)도 받고, 쪽 번호 뒤의 글(p.37(메모) · p.37 회원정보)은 메모로 본다.
+// draft가 같은 이름을 합칠 때 근거를 ", "로 잇는다: ", " 뒤가 숫자(38 · 38-40 · 38 회원정보)나 라벨 없는 쪽(p.38)이면 앞 조각의 쪽 번호, 아니면 새 조각이다
+const pageRange = (a, b) => { const x = +a, y = +b; return b && y >= x && y - x <= 50 ? Array.from({ length: y - x + 1 }, (_, i) => x + i) : [x]; };
+function parseSource(src) {
+  const out = [];
+  for (const piece of str(src).split(/\s+·\s+/)) {
+    let cur = null;
+    for (const tok of piece.split(/,\s*/)) {
+      const t = tok.trim();
+      if (!t) continue;
+      const more = cur && cur.pages ? t.match(/^(\d+)(?:\s*[-~]\s*(\d+))?(?!\d)/) : null;
+      if (more) { cur.pages.push(...pageRange(more[1], more[2])); continue; }
+      const ln = t.match(/^(?:(.*\S)\s+)?(\S+):(\d+)(?:-\d+)?$/);
+      if (ln && /[./\\]/.test(ln[2])) { out.push(cur = { label: (ln[1] || "").trim(), file: ln[2], line: +ln[3] }); continue; }
+      const pg = /(?<![A-Za-z])[pP]{1,2}\.\s*(\d+)(?:\s*[-~]\s*(\d+))?/.exec(t), label = pg ? t.slice(0, pg.index).trim() : "";
+      if (pg && !label && cur && cur.pages) { cur.pages.push(...pageRange(pg[1], pg[2])); continue; }
+      cur = pg && label ? { label, pages: pageRange(pg[1], pg[2]) } : null;
+      if (cur) out.push(cur);
+    }
+  }
+  return out;
+}
+const whereOf = (r, n) => r.pages ? r.label + " p." + (n || r.pages[0]) : (r.label ? r.label + " " : "") + r.file + ":" + r.line;
+// 항목의 화면 이름과 그 근거: from(여럿이면 sourceOf로 짝짓는다), from이 없으면 name. 그림에서 찾을 글자가 화면 이름이다
+function screensOf(e) {
+  const froms = str(e.from).split(",").map(s => s.trim()).filter(Boolean), at = e.sourceOf && typeof e.sourceOf === "object" ? e.sourceOf : {};
+  if (!froms.length) return [{ text: str(e.name).trim(), source: str(e.source).trim() }];
+  return froms.map(f => ({ text: f, source: str(at[f]).trim() || str(e.source).trim() }));
+}
+// 그림 찍을 곳: 저장소(top · main), 문서 지도(additions의 docs가 먼저, 없는 라벨은 items.json의 docs), items.json 항목
+function shotContext(addFile, adds) {
+  const t = (addFile && findTop(path.dirname(path.resolve(addFile)))) || findTop(process.cwd());
+  const roots = t ? [...new Set([t.top, t.main])] : [path.dirname(path.resolve(addFile || "."))];
+  let items = [], idocs = {};
+  for (const r of roots) {
+    const f = path.join(r, "unpack", "dict", "items.json");
+    if (!fs.existsSync(f)) continue;
+    try {
+      const j = readJsonFile(f);
+      items = Array.isArray(j) ? j : j && Array.isArray(j.items) ? j.items : [];
+      if (j && !Array.isArray(j) && j.docs && typeof j.docs === "object" && !Array.isArray(j.docs)) idocs = j.docs;
+    } catch (e) { warn("items.json을 읽지 못했습니다 — " + f + " · " + e.message); }
+    break;
+  }
+  return { repo: !!t, top: roots[0], roots, docs: Object.assign({}, idocs, adds ? adds.docs : {}), items, files: null };
+}
+// 저장소 기준 경로: 지금 worktree에 있으면 그것, 없으면 main 저장소 것
+const inRepo = (ctx, rel) => { for (const r of ctx.roots) { const p = path.resolve(r, rel); if (fs.existsSync(p)) return p; } return null; };
+// 저장소의 파일 목록(깊이 6까지, node_modules · .git은 건너뜀). 라벨 · 파일 이름으로 찾을 때 한 번만 훑는다
+function repoFiles(ctx) {
+  if (ctx.files) return ctx.files;
+  // worktree와 main 저장소를 모두 훑되, 같은 저장소 기준 경로는 앞(지금 worktree) 것 하나만 둔다
+  const out = [], seen = new Set();
+  let root = "";
+  const walk = (d, depth) => {
+    let list;
+    try { list = fs.readdirSync(d, { withFileTypes: true }); } catch (_) { return; }
+    for (const x of list) {
+      if (x.name === "node_modules" || x.name === ".git") continue;
+      const p = path.join(d, x.name);
+      if (x.isDirectory()) { if (depth < 6) walk(p, depth + 1); }
+      else if (x.isFile()) { const rel = path.relative(root, p).toLowerCase(); if (!seen.has(rel)) { seen.add(rel); out.push(p); } }
+    }
+  };
+  for (const r of ctx.roots) { root = r; walk(r, 1); }
+  return (ctx.files = out);
+}
+// 라벨 → 문서 파일: docs(additions → items.json), 없으면 저장소에서 파일 이름에 라벨이 든 .pptx · .pdf(하나일 때만)
+function docOf(ctx, label) {
+  const keys = Object.keys(ctx.docs), key = keys.find(k => k === label) || keys.find(k => nkey(k) === nkey(label));
+  if (key) {
+    const v = str(ctx.docs[key]).trim();
+    if (/^https?:\/\//i.test(v)) return { url: v };
+    const p = v ? inRepo(ctx, v) : null;
+    return p ? { file: p } : { why: "docs의 '" + key + "' 경로가 없다 — " + v };
+  }
+  const want = nkey(label);
+  const hits = want ? repoFiles(ctx).filter(p => /\.(pptx|pdf)$/i.test(p) && !path.basename(p).startsWith("~$") && nkey(path.basename(p)).includes(want)) : [];
+  if (hits.length === 1) return { file: hits[0] };
+  return { why: hits.length ? "파일 이름에 '" + label + "'" + pick(label, "이", "가") + " 든 문서가 " + hits.length + "개다 — items.json의 docs에 적는다" : "'" + label + "' 문서를 찾지 못했다 — items.json의 docs에 적는다" };
+}
+// HTML 근거 → 파일: 저장소 기준 → 폴더인 docs 값 기준(라벨이 맞는 것 먼저) → 저장소에서 같은 파일 이름이 하나일 때.
+// 라벨의 docs 값이 주소(127.0.0.1 · localhost)면 그 주소 아래 경로로 열고, 찾은 파일은 줄 세기에만 쓴다.
+// 라벨이 docs에 없고(화면 이름을 라벨로 적은 근거) docs의 주소 값이 하나뿐이면 그 주소를 쓴다
+function htmlOf(ctx, r) {
+  if (/^https?:\/\//i.test(r.file)) return { url: r.file };
+  const keys = Object.keys(ctx.docs), mine = keys.filter(k => r.label && nkey(k) === nkey(r.label));
+  let local = path.isAbsolute(r.file) ? (fs.existsSync(r.file) ? r.file : null) : inRepo(ctx, r.file);
+  for (const k of mine.concat(keys.filter(k => !mine.includes(k)))) {
+    if (local) break;
+    const v = str(ctx.docs[k]).trim(), base = v && !/^https?:\/\//i.test(v) ? inRepo(ctx, v) : null;
+    if (base && fs.statSync(base).isDirectory() && fs.existsSync(path.resolve(base, r.file))) local = path.resolve(base, r.file);
+  }
+  if (!local) { const same = repoFiles(ctx).filter(p => path.basename(p) === path.basename(r.file)); if (same.length === 1) local = same[0]; }
+  const urls = [...new Set(keys.map(k => str(ctx.docs[k]).trim()).filter(v => /^https?:\/\//i.test(v)))];
+  const url = mine.length ? mine.map(k => str(ctx.docs[k]).trim()).find(v => /^https?:\/\//i.test(v)) : urls.length === 1 ? urls[0] : "";
+  if (url) return { url: new URL(r.file.replace(/\\/g, "/").replace(/^\.?\//, ""), url.replace(/\/?$/, "/")).href, src: local };
+  return local ? { file: local } : { why: "'" + r.file + "' 파일을 찾지 못했다(저장소 · docs의 프로토타입 폴더 기준)" };
+}
+// 같은 이름이 나오는 다른 쪽: 찍은 곳을 뺀 나머지 근거(관리자화면설계서 p.84, 87 · join.html:30)
+function othersText(refs, shot) {
+  const out = [];
+  for (const r of refs) {
+    if (!r.pages) { if (!shot.has(whereOf(r))) out.push(whereOf(r)); continue; }
+    const rest = r.pages.filter(n => !shot.has(whereOf(r, n)));
+    if (rest.length) out.push(r.label + " p." + rest.join(", "));
+  }
+  return out.join(" · ");
+}
+// 항목 하나의 그림 job: 화면 이름마다 근거 조각의 첫 쪽(줄)을 찍는다. 같은 문서 · 같은 글자는 한 번만, 항목당 셋까지.
+// 찍지 않은 쪽 · 화면 이름은 job의 others(같은 이름이 나오는 다른 쪽)에 남기고, 못 찍는 조각은 skip에 이유와 함께 남긴다.
+// only를 주면 그 화면 이름만 본다(화면 이름으로 부른 항목). look을 주면 화면 이름 대신 그 글자를 찾는다('이름=화면 글자')
+function jobsOf(ctx, e, only, look) {
+  const jobs = [], skip = [], rest = [], used = new Set(), name = str(e.name).trim();
+  for (const s of screensOf(e)) {
+    if (only && nkey(s.text) !== nkey(only)) continue;
+    const text = look || s.text, refs = parseSource(s.source), shot = new Set();
+    rest.push({ text, refs, shot });
+    if (!refs.length) skip.push({ name, text, where: "", why: s.source ? "근거에서 쪽 · 줄을 읽지 못했다 — " + s.source : "근거(source)가 없다" });
+    for (const r of refs) {
+      if (jobs.length >= 3) break;
+      const d = r.pages ? docOf(ctx, r.label) : htmlOf(ctx, r), key = (r.pages ? "doc " : "html ") + (d.file || d.url || (r.pages ? r.label : r.file)) + " " + nkey(text);
+      if (used.has(key)) continue;
+      used.add(key);
+      const where = whereOf(r), kind = !r.pages ? "html" : d.url ? "" : /\.pptx?$/i.test(d.file || "") ? "pptx" : /\.pdf$/i.test(d.file || "") ? "pdf" : "other";
+      if (d.why || !kind) { skip.push({ name, text, where, why: d.why || "쪽 번호 근거인데 docs가 주소를 가리킨다 — " + d.url }); continue; }
+      shot.add(where);
+      jobs.push(Object.assign(r.pages ? { kind, file: d.file, page: r.pages[0] } : { kind, file: d.url || d.file, line: r.line, src: d.url ? d.src : d.file },
+        { texts: [text], screen: text, name, where }));
+    }
+  }
+  // 다른 쪽: 화면 이름마다 찍지 않은 쪽. 다른 화면 이름의 것은 그 이름을 앞에 붙인다('핸드폰번호' 사용자화면설계서 p.91)
+  for (const j of jobs) j.others = rest.map(x => { const t = othersText(x.refs, x.shot); return t && nkey(x.text) !== nkey(j.screen) ? "'" + x.text + "' " + t : t; }).filter(Boolean).join(" · ");
+  return { jobs, skip };
+}
+// 이름(name이나 from)이 맞는 항목: additions의 terms · official(pool), 없으면 items.json(name · reason)
+function entriesOf(ctx, pool, name) {
+  const k = nkey(name), es = pool.filter(e => nkey(e.name) === k || str(e.from).split(",").some(f => nkey(f) === k));
+  if (es.length) return es;
+  return ctx.items.filter(it => it && typeof it === "object" && nkey(it.name) === k).map(it => ({ name: str(it.name).trim(), source: str(it.reason).trim() }));
+}
+// 출력의 이름: 화면 이름이 항목 이름과 다르면 함께 적는다(휴대전화번호('휴대폰번호'))
+const shotName = x => { const s = x.screen || x.text || ""; return x.name + (s && nkey(s) !== nkey(x.name) ? "('" + s + "')" : ""); };
+const foundText = r => !r.ok ? "그림 없음: " + r.note : !r.found ? "못 찾음" : r.exact ? "찾음(정확)" : "찾음(부분)";
+// '이름=화면 글자': 화면에 적힌 글자가 항목 이름과 다를 때 찾을 글자를 준다('='는 이름에 쓸 수 없는 글자라 섞이지 않는다. from에는 넣지 않는다)
+const splitLook = s => { const t = str(s), i = t.indexOf("="); return i > 0 ? [t.slice(0, i).trim(), t.slice(i + 1).trim()] : [t.trim(), ""]; };
+async function cmdShot(args) {
+  if (!args.pos.length) stop("찍을 항목 이름을 적습니다: shot <이름[=화면 글자]…>");
+  const t = findTop(process.cwd()), given = one(args.opt, "add");
+  const addFile = given ? path.resolve(String(given)) : t ? path.join(t.top, "unpack", "dict", "additions.json") : null;
+  const adds = given || (addFile && fs.existsSync(addFile)) ? readAdditions(addFile) : null;
+  const ctx = shotContext(addFile, adds), pool = adds ? adds.terms.concat(adds.official) : [];
+  const { shoot, removePath } = await import("./shot.mjs");
+  // 기본 폴더: <저장소>/unpack/dict/.tmp-shots/shot-<시각>/. 한 시간 넘은 shot-* 폴더만 지운다(그 밖의 것은 두고)
+  let outDir = one(args.opt, "out");
+  if (outDir) outDir = path.resolve(String(outDir));
+  else {
+    if (!ctx.repo) stop("저장소 밖에서는 --out으로 그림 폴더를 적습니다");
+    const parent = path.join(ctx.top, "unpack", "dict", ".tmp-shots");
+    for (const n of fs.existsSync(parent) ? fs.readdirSync(parent) : []) {
+      const p = path.join(parent, n);
+      try { if (/^shot-/.test(n) && Date.now() - fs.statSync(p).mtimeMs > 3600000) removePath(p); } catch (_) { /* 쓰는 중이면 다음에 지운다 */ }
+    }
+    outDir = path.join(parent, "shot-" + stamp());
+  }
+  const rows = [], jobs = [], sid = stamp() + "-";
+  for (const raw of args.pos) {
+    const [name, look] = splitLook(raw), es = entriesOf(ctx, pool, name);
+    if (!es.length) { rows.push(name + " · 항목을 찾지 못했다(additions의 terms · official, items.json에 없다)"); continue; }
+    for (const e of es) {
+      const r = jobsOf(ctx, e, nkey(e.name) === nkey(name) ? null : name, look);
+      for (const j of r.jobs) { j.id = sid + (jobs.length + 1); jobs.push(j); rows.push(j); }
+      for (const s of r.skip) rows.push(shotName(s) + (s.where ? " · " + s.where : "") + " · 그림 없음: " + s.why);
+    }
+  }
+  const got = new Map((jobs.length ? await shoot(jobs, { outDir }) : []).map(x => [x.id, x]));
+  // 한 줄씩: 이름 · 위치 · 찾음(정확)|찾음(부분)|못 찾음 · crop · full (그림이 없으면 '그림 없음: 이유')
+  for (const x of rows) {
+    if (typeof x === "string") { console.log(x); continue; }
+    const r = got.get(x.id) || { ok: false, note: "결과가 없다" };
+    console.log(shotName(x) + " · " + x.where + " · " + foundText(r) + (r.ok ? (r.found ? " · " + r.crop : "") + " · " + r.full : "") + (r.ok && r.note ? " (" + r.note + ")" : ""));
+  }
+  return 0;
+}
+// 물어볼 것 페이지: ① 답이 없는 규칙 ask(check와 같은 기준, 규칙 · 바꿀 도메인별로 묶음)와 '(키 번호면)', ② questions, ③ decided(AI가 그림을 보고 정한 것)를
+// 카드로 만들어 항목의 그림(shot과 같은 job)과 함께 look 페이지 한 장에 담는다. 사용자가 고른 것은 '피드백 복사'의 "(선택: …)"로 돌아온다
+async function cmdAsk(args) {
+  const t = findTop(process.cwd());
+  const file = path.resolve(String(args.pos[0] || (t ? path.join(t.top, "unpack", "dict", "additions.json") : stop("저장소 밖에서는 추가 파일을 적습니다: ask <additions.json>"))));
+  if (!fs.existsSync(file)) stop("추가 파일이 없습니다 — " + file);
+  const adds = readAdditions(file), ctx = shotContext(file, adds), pool = adds.terms.concat(adds.official);
+  // 답이 적힌 규칙 ask 중 규칙대로 바꾼 것(override)은 AI가 정한 것으로 보인다. checkAdditions가 adds를 고치니 먼저 모은다
+  const changed = adds.official.filter(o => str(o.answer).trim() === "override");
+  const X = loadDict(args.opt), db = readDbJson() || readDbJson(path.dirname(file)), rules = rulesOf(db);
+  const res = checkAdditions(X, adds, db && db.data && db.data.dbs, rules);
+  const cards = [], groups = new Map(), names = v => (Array.isArray(v) ? v : str(v).split(/\s*[,·]\s*/)).map(x => str(x).trim()).filter(Boolean);
+  for (const a of res.askItems) {
+    const k = a.c.rule + " " + a.c.to.name;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(a);
+  }
+  let nr = 0, nk = 0;
+  for (const list of groups.values()) {
+    const c = list[0].c;
+    cards.push({ id: "r" + (++nr), title: askLines(list, rules)[0], entries: list.map(a => a.o), options: [
+      { label: "바꿈(" + c.to.name + ")", why: "사업 규칙대로 " + askTo(c) + pick(c.to.name, "으로", "로") + " 바꾼다(answer: override)", recommended: true },
+      { label: "그대로 둠", why: "공식 도메인(" + [...new Set(list.map(a => a.dom))].join(" · ") + ")을 그대로 쓴다(answer: keep)", recommended: false },
+    ] });
+  }
+  for (const o of res.keyItems) {
+    const name = str(o.name).trim(), hit = (X.termByName.get(nkey(name)) || [])[0], to = str(o.proposal && o.proposal.domain).trim();
+    cards.push({ id: "k" + (++nk), title: "키 번호인지: " + name + (hit ? "(" + hit.domain + ")" : "") + " — 행을 가리키는 키 · 외래키면 " + to + pick(to, "으로", "로") + " 바꾼다", entries: [o], options: [
+      { label: "키 번호다", why: "key: true와 answer: override로 적는다(도메인 " + to + ")", recommended: false },
+      { label: "키 번호가 아니다", why: "key: false로 적는다(공식 도메인 그대로)", recommended: false },
+    ] });
+  }
+  // 질문 카드 id는 'q-<questions의 id>'(r · k · d 카드와 겹치지 않게), 같은 id가 또 있으면 -2, -3 …을 붙인다
+  const qids = new Set(), qid = (q, i) => { const b = "q-" + (str(q.id).trim() || String(i + 1)); let id = b; for (let n = 2; qids.has(id); n++) id = b + "-" + n; qids.add(id); return id; };
+  adds.questions.forEach((q, i) => cards.push({ id: qid(q, i), title: str(q.text).trim() || "(질문이 비었다)", names: names(q.items),
+    options: (Array.isArray(q.options) ? q.options : []).map(x => typeof x === "string" ? { label: x } : x).filter(x => x && str(x.label).trim())
+      .map(x => ({ label: str(x.label).trim(), why: str(x.why).trim(), recommended: x.recommended === true })) }));
+  adds.decided.forEach((d, i) => cards.push({ id: "d" + (i + 1), decided: true, title: "AI가 정함: " + str(d.text).trim(), why: str(d.why).trim(), names: names(d.items), options: [] }));
+  if (!cards.length) { console.log("물어볼 것(답 없는 규칙 ask · questions)도 AI가 정한 것(decided)도 없다 — 페이지를 만들지 않았다"); return 0; }
+  // 카드마다 항목의 그림 job(같은 쪽 · 같은 글자는 한 번만 찍는다)
+  const sid = stamp() + "-", jobs = [], seen = new Map();
+  for (const c of cards) {
+    c.jobs = [];
+    c.skip = [];
+    const ents = (c.entries || []).map(e => ({ e, only: null, look: "" }));
+    for (const raw of c.names || []) {
+      const [nm, look] = splitLook(raw), es = entriesOf(ctx, pool, nm);
+      if (!es.length) c.skip.push({ name: nm, text: look || nm, where: "", why: "항목을 찾지 못했다(additions의 terms · official, items.json에 없다)" });
+      for (const e of es) ents.push({ e, only: nkey(e.name) === nkey(nm) ? null : nm, look });
+    }
+    for (const { e, only, look } of ents) {
+      const r = jobsOf(ctx, e, only, look);
+      c.skip.push(...r.skip);
+      for (const j of r.jobs) {
+        if (c.jobs.length >= 4) break;   // 카드마다 그림 자리 넷까지(페이지가 너무 커지지 않게)
+        const key = [j.kind, j.file, j.page || j.line, j.texts.join("|")].join(" "), same = seen.get(key);
+        if (same) { if (!c.jobs.some(x => x.id === same.id)) c.jobs.push(Object.assign({}, j, { id: same.id })); continue; }
+        j.id = sid + (jobs.length + 1);
+        seen.set(key, j);
+        jobs.push(j);
+        c.jobs.push(j);
+      }
+    }
+  }
+  const shotsDir = ctx.repo ? path.join(ctx.top, "unpack", "dict", ".tmp-shots", "ask-" + stamp()) : path.join(path.dirname(file), ".tmp-shots-ask-" + stamp());
+  const { shoot, makePage, openFile, removePath } = await import("./shot.mjs");
+  const got = new Map((jobs.length ? await shoot(jobs, { outDir: shotsDir }) : []).map(x => [x.id, x]));
+  // look 카드: 확대(crop, 빨간 상자) · 전체(full) 그림과 "빨간 상자가 '<화면 이름>'입니다(<위치>)." 설명, 고를 것(options)
+  const nv = new Map(), unseen = (what, why) => { if (!nv.has(what)) nv.set(what, { what, why }); };
+  const looks = cards.map(c => {
+    const items = [], says = [], multi = new Set(c.jobs.map(j => j.name)).size > 1;
+    for (const j of c.jobs) {
+      const r = got.get(j.id) || { ok: false, note: "결과가 없다" }, tag = (multi ? j.name + " · " : "") + j.where;
+      const more = j.others ? " 같은 이름이 나오는 다른 쪽: " + j.others + "." : "";
+      if (r.ok && r.found) {
+        items.push({ label: tag + " 확대", src: r.crop, hit: true }, { label: tag + " 전체", src: r.full });
+        says.push("빨간 상자가 '" + j.screen + "'입니다(" + j.where + ")." + more);
+        continue;
+      }
+      if (r.ok) items.push({ label: tag + " 전체", src: r.full });
+      says.push("'" + j.screen + "'" + pick(j.screen, "을", "를") + " 그림에서 찾지 못했습니다(" + j.where + " — " + r.note + ")." + more);
+      unseen(j.screen + " · " + j.where, r.note || "글자를 찾지 못했다");
+    }
+    for (const s of c.skip) {
+      says.push("'" + s.text + "' 그림 없음" + (s.where ? "(" + s.where + ")" : "") + " — " + s.why + ".");
+      unseen(s.text + (s.where ? " · " + s.where : ""), s.why);
+    }
+    return { id: c.id, title: "[" + c.id + "] " + c.title, look: (c.why ? "이유: " + c.why.replace(/[.。]?\s*$/, ".") + " " : "") + says.join(" ") + (c.options && c.options.length ? " 고른 뒤 '✓ 확인함'을 눌러야 답이 됩니다." : ""), kind: items.length ? "crop" : "decision", items, options: c.options };
+  });
+  const asks = cards.filter(c => !c.decided), allRec = asks.length > 0 && asks.every(c => c.options.some(o => o.recommended)), nDec = cards.length - asks.length, nRule = groups.size, nKey = res.keyItems.length, nQ = adds.questions.length;
+  const shots = jobs.map(j => got.get(j.id) || {}), nFound = shots.filter(r => r.ok && r.found).length, nPics = shots.filter(r => r.ok).length;
+  const data = {
+    title: "dict 물어볼 것 — " + path.basename(ctx.top),
+    conclusion: asks.length ? "사용자가 정할 것 " + asks.length + "건을 화면설계서 · 프로토타입의 그 자리 그림과 함께 모았습니다." : "물을 것은 없고, AI가 그림을 보고 정한 것 " + nDec + "건을 보입니다.",
+    // commit(초 단위 시각)은 페이지가 고른 것을 기억하는 열쇠가 된다: 다시 만든 페이지가 앞 페이지의 선택을 이어받지 않게
+    meta: { scope: "데이터표준 · 물어볼 것", at: fmtAt(Date.now()), commit: stamp() },
+    stats: {},
+    brief: {
+      changed: "물어볼 것 " + asks.length + "건(규칙 " + nRule + " · 키 번호 " + nKey + " · 질문 " + nQ + ")" + (nDec ? "과 AI가 그림을 보고 정한 것 " + nDec + "건" : "") + "을 카드로 모았습니다. 그림의 빨간 상자가 그 항목이 있는 곳입니다.",
+      checks: ["빨간 상자가 묻는 항목을 가리키는지", "카드마다 화면 뜻에 맞는 것을 골랐는지" + (allRec ? "(추천이 먼저 골라져 있다)" : "")].concat(nDec ? ["AI가 정한 것이 그림과 맞는지"] : []),
+      good: "카드마다 고른 뒤 '✓ 확인함'을 누르고, 아래 '에이전트에게 보낼 피드백 복사'로 붙여 넣으면 AI가 additions.json에 답을 반영합니다. '✓ 확인함'을 누르지 않은 카드는 고른 것이 보여도 답으로 보지 않고 다시 묻습니다.",
+    },
+    noScreenshot: nPics ? "" : "그림을 찍지 못했습니다 — " + ([...nv.values()][0] || { why: "그림을 찍을 근거(쪽 · 줄)가 없다" }).why,
+    looks,
+    gallery: [],
+    criteria: [{ tag: "볼 것", state: "open", text: asks.length ? "물어볼 것 " + asks.length + "건 답하기" : "AI가 정한 것 " + nDec + "건 확인", summary: "카드마다 고르거나 메모를 적은 뒤 피드백을 복사해 붙여 넣습니다.", evidence: "" }]
+      .concat(jobs.length ? [{ tag: "검증", state: nFound === jobs.length ? "pass" : "open", text: "그림 " + jobs.length + "곳 찍기", summary: "찾음 " + nFound + " · 못 찾음 " + (jobs.length - nFound),
+        evidence: jobs.map(j => j.where + " '" + j.screen + "' → " + foundText(got.get(j.id) || { ok: false, note: "결과가 없다" })).join("\n") }] : []),
+    notVerified: [...nv.values()],
+    hardToUndo: [],
+    agentDecided: changed.map(o => ({ what: str(o.name).trim() + ": " + (str(o.ask).trim() || "사업 규칙") + " — 규칙대로 바꿈(answer: override)", why: "additions.json에 답이 적혀 있다" }))
+      .concat(adds.decided.map(d => ({ what: str(d.text).trim(), why: str(d.why).trim() || "그림을 보고 정했다" }))),
+    files: [],
+  };
+  // 기본: additions 옆 물어볼것-YYYYMMDD-HHmm.html(같은 이름이 있으면 -2, -3 …)
+  const given = one(args.opt, "out"), base = path.join(path.dirname(file), "물어볼것-" + stamp().slice(0, 13));
+  let out = given ? path.resolve(String(given)) : base + ".html";
+  if (!given) for (let i = 2; fs.existsSync(out); i++) out = base + "-" + i + ".html";
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  // 임시 그림 폴더는 embed가 그림을 넣으며 지우고, 실패해도 여기서 지운다
+  let page;
+  try { page = makePage(data, { out, clean: fs.existsSync(shotsDir) ? shotsDir : "", cwd: ctx.top }); }
+  finally { try { if (fs.existsSync(shotsDir)) removePath(shotsDir); } catch (_) { /* 못 지우면 남긴다 */ } }
+  console.log("물어볼 것 페이지를 만들었습니다 — " + out);
+  console.log("  질문 " + asks.length + "건(규칙 " + nRule + " · 키 번호 " + nKey + " · questions " + nQ + ") · AI가 정함 " + nDec + "건 · 그림 " + jobs.length + "곳(찾음 " + nFound + " · 못 찾음 " + (jobs.length - nFound) + ")");
+  for (const c of asks) { const rec = c.options.find(o => o.recommended); console.log("  - " + c.id + " · " + c.title + " · 추천: " + (rec ? rec.label : "없음")); }
+  if (!page.embedOk || !page.checkOk) { console.log("look 페이지 검사를 통과하지 못했습니다 —\n" + [page.embed, page.check].filter(Boolean).join("\n")); return 1; }
+  console.log("  look 검사 통과(그림 · 글꼴을 파일 안에 넣었다)");
+  if (args.opt.open) openFile(out);
+  return 0;
+}
 function cmdHelp() {
   console.log([
     "데이터 사전 명령 — 행안부 공공데이터 공통표준(용어 · 단어 · 도메인)으로 데이터 항목의 이름 · 약어 · 도메인을 정하고 데이터표준문서.xlsx를 쓴다.",
@@ -2565,15 +2907,25 @@ function cmdHelp() {
     "  decode <약어…> [--json]                   약어를 용어로, 없으면 '_' · '-' · 공백 조각마다 단어로 푼다(MBR_JOIN_YMD)",
     "",
     "문서",
-    "  draft <items.json> [--out <file>]        항목 목록([{name, reason, desc}])으로 additions 초안을 쓴다. 공식 용어 · 확실한 이름 바뀜은 채우고,",
+    "  draft <items.json> [--out <file>]        항목 목록([{name, reason, desc}] 또는 {docs, items})으로 additions 초안을 쓴다. 공식 용어 · 확실한 이름 바뀜은 채우고,",
     "                                           나머지는 첫 후보로 채워 decide(후보 3개까지)를 단다. 있던 파일은 덮어쓰지 않고 -2, -3 …을 붙여 쓴다",
-    "  check <additions.json>                   더할 단어 · 도메인 · 용어를 검사한다. 오류(decide가 남은 것 포함)가 있으면 종료 코드 1.",
+    "  check <additions.json>                   더할 단어 · 도메인 · 용어를 검사한다. 오류(decide · questions가 남은 것 포함)가 있으면 종료 코드 1.",
     "                                           규칙과 맞지 않는 공식 용어는 ask로 규칙별로 묶어 낸다",
     "  write [--doc <xlsx>] --add <additions.json> [--version vX.Y]",
     "                                           문서가 없으면 양식으로 만들고, 있으면 있던 행은 그대로 두고 뒤에 이어 쓴다",
     "  write [--doc <xlsx>] --edition YYYYMMDD [--add <additions.json>] [--version vX.Y]",
     "                                           공식 행을 그 판으로 바꿔 다시 만들고 충돌을 알린다(추가 행은 남긴다)",
     "                                           --doc을 빼면 <저장소>/unpack/db.json의 doc",
+    "",
+    "그림으로 묻기(정할 것이 생기면 화면설계서 · 프로토타입의 그 자리를 찍어 빨간 상자로 보인다)",
+    "  shot <이름[=화면 글자]…> [--add <additions.json>] [--out <폴더>]",
+    "                                           항목 근거(source · items.json의 reason)의 화면설계서 쪽(pptx: PowerPoint) · 프로토타입 줄(HTML: Chrome · Edge)을 찍어",
+    "                                           화면 이름에 빨간 상자를 그린다(같은 문서 · 같은 글자는 한 번, 항목당 셋까지). 한 줄씩: 이름 · 위치 · 찾음 · crop · full.",
+    "                                           라벨은 additions · items.json의 docs로 파일을 찾는다. 기본 폴더 <저장소>/unpack/dict/.tmp-shots/shot-<시각>/",
+    "                                           화면 글자가 이름과 다르면 '이름=화면 글자'(예: \"API키=API Key\")로 찾을 글자를 준다(questions · decided의 items도 같다)",
+    "  ask [<additions.json>] [--out <html>] [--open]",
+    "                                           답이 없는 규칙 ask · questions와 AI가 정한 것(decided)을 그림과 함께 look 페이지 한 장으로 만든다",
+    "                                           (기본: additions 옆 물어볼것-YYYYMMDD-HHmm.html). --open이면 연다",
     "",
     "관리자",
     "  fetch <outDir>                           포털에서 원본 CSV 세 개와 pages.json을 받는다",
@@ -2606,6 +2958,8 @@ const COMMANDS = {
   check: { run: cmdCheck, opts: ["data", "edition", "doc"] },
   draft: { run: cmdDraft, opts: ["data", "edition", "doc", "out"] },
   write: { run: cmdWrite, opts: ["data", "edition", "doc", "add", "version", "no-base"] },
+  shot: { run: cmdShot, opts: ["data", "add", "out"] },
+  ask: { run: cmdAsk, opts: ["data", "edition", "doc", "out", "open"] },
   fetch: { run: cmdFetch, opts: ["base", "data"] },
   build: { run: cmdBuild, opts: ["edition", "data"] },
 };
@@ -2621,7 +2975,7 @@ async function main() {
   }
   warnQuiet = !!args.opt.json || name === "check";
   // 번들 판을 받은 판 폴더에 한 번 보관해 둔다(다음 플러그인이 번들을 바꿔도 옛 판 비교 기준이 남게)
-  if (["update", "info", "find", "decode", "check", "draft", "write"].includes(name)) keepBundle(dataRoot(args.opt));
+  if (["update", "info", "find", "decode", "check", "draft", "write", "ask"].includes(name)) keepBundle(dataRoot(args.opt));
   // db.json이 있으면 팀이 같이 쓰게 git에 올라가도록 unpack/.gitignore를 맞춘다(조회 명령은 저장소를 건드리지 않는다)
   if (["update", "info", "write"].includes(name)) shareDbJson();
   return (await cmd.run(args)) || 0;
