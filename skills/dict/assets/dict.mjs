@@ -2884,7 +2884,11 @@ async function cmdAsk(args) {
   // 임시 그림 폴더는 embed가 그림을 넣으며 지우고, 실패해도 여기서 지운다
   let page;
   try { page = makePage(data, { out, clean: fs.existsSync(shotsDir) ? shotsDir : "", cwd: ctx.top }); }
-  finally { try { if (fs.existsSync(shotsDir)) removePath(shotsDir); } catch (_) { /* 못 지우면 남긴다 */ } }
+  finally {
+    try { if (fs.existsSync(shotsDir)) removePath(shotsDir); } catch (_) { /* 못 지우면 남긴다 */ }
+    // 비어 남은 그림 폴더(저장소 밖 .tmp-shots-ask-<시각>)와 저장소의 부모 .tmp-shots도 지운다(비지 않았거나 못 지우면 넘어간다)
+    for (const d of ctx.repo ? [shotsDir, path.dirname(shotsDir)] : [shotsDir]) try { if (!fs.readdirSync(d).length) fs.rmdirSync(d); } catch (_) { /* 없거나 비지 않았다 */ }
+  }
   console.log("물어볼 것 페이지를 만들었습니다 — " + out);
   console.log("  질문 " + asks.length + "건(규칙 " + nRule + " · 키 번호 " + nKey + " · questions " + nQ + ") · AI가 정함 " + nDec + "건 · 그림 " + jobs.length + "곳(찾음 " + nFound + " · 못 찾음 " + (jobs.length - nFound) + ")");
   for (const c of asks) { const rec = c.options.find(o => o.recommended); console.log("  - " + c.id + " · " + c.title + " · 추천: " + (rec ? rec.label : "없음")); }
@@ -2981,8 +2985,22 @@ async function main() {
   return (await cmd.run(args)) || 0;
 }
 
-main().then(code => { process.exitCode = code; }, e => {
-  if (e instanceof Stop) { console.error(e.message); process.exitCode = e.code; return; }
-  console.error("사전 명령이 실패했습니다 — " + ((e && e.stack) || e));
-  process.exitCode = 1;
-});
+// 직접 실행했을 때만 명령을 돈다. ddl이 import할 때는 돌지 않는다(argv[1]의 실제 경로가 이 파일일 때. Windows는 대소문자를 가리지 않는다)
+const realOf = p => { try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); } };
+const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+if (process.argv[1] && sameFile(realOf(process.argv[1]), realOf(SCRIPT))) {
+  main().then(code => { process.exitCode = code; }, e => {
+    if (e instanceof Stop) { console.error(e.message); process.exitCode = e.code; return; }
+    console.error("사전 명령이 실패했습니다 — " + ((e && e.stack) || e));
+    process.exitCode = 1;
+  });
+}
+
+// ddl(skills/ddl/assets/ddl.mjs)이 쓰는 것
+export {
+  Stop, stop, warn, str, nkey, josa, localDate, stamp, excelDate, colName,
+  findTop, readDbJson, rulesOf, docTarget, dataRoot, shareDbJson, keepBundle,
+  loadDict, findOne, ruleFind, compose, candsOf, dbKind, verGe, DB_SINCE, isPersonal, parseSource,
+  openBook, parseRows, cellText, cellXml, rowOpen, replaceSheetData, setDimension, setCells, fixNames,
+  dropCalcChain, touchCore, lockCheck, saveBook, bumpVersion, cmdShot, cmdAsk,
+};
