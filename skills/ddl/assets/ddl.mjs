@@ -41,6 +41,10 @@ function parseArgs(list) {
 }
 const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
 const uniq = list => [...new Set(list)];
+// HNSW(pgvector) 인덱스: 쓸 수 있는 연산자 클래스 · 같은 인덱스를 가리는 키 · DDL 뒤쪽(WITH · WHERE, alt는 이름을 바꾸기 전 컬럼으로 쓴 WHERE)
+const HNSW_OPS = ["vector_l2_ops", "vector_ip_ops", "vector_cosine_ops", "vector_l1_ops"];
+const ixKind = x => x.fulltext ? "|fulltext" : x.hnsw ? "|hnsw|" + x.hnsw.ops : "";
+const hnswTail = (h, alt) => (h.with ? " WITH (" + h.with + ")" : "") + (h.where ? " WHERE " + (alt && h.alt ? h.alt : h.where) : "");
 const n2 = n => String(n).padStart(2, "0");
 // 파일 이름에 쓸 수 없는 글자는 '_'로
 const fileSafe = s => str(s).trim().replace(/[\\/:*?"<>|\x00-\x1F]/g, "_") || "DB";
@@ -338,6 +342,10 @@ const sameList = (a, b) => a.length === b.length && prefixOf(a, b);
 const sameSet = (a, b) => a.length === b.length && a.slice().sort().join(",") === b.slice().sort().join(",");
 const escRe = s => s.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
 const normExpr = s => str(s).replace(/\s+/g, "").replace(/\x60/g, "").toUpperCase();
+// HNSW where 비교 키: 따옴표 밖만 normExpr처럼(공백 · 대소문자 무시), 작은따옴표 글자 값('ko' · 'KO')은 그대로 둔다
+const normWhere = s => str(s).split(/('(?:[^']|'')*')/).map((p, i) => i % 2 ? p : normExpr(p)).join("");
+// 작은따옴표 글자 값을 비운다(MariaDB · MySQL은 백슬래시 이스케이프도 본다): 글자 값 밖의 ; · -- · /* · #만 보려고
+const noLit = (s, my) => str(s).replace(my ? /'(?:[^'\\]|\\.|'')*'/g : /'(?:[^']|'')*'/g, "''");
 const fillName = (tpl, v) => tpl.replace(/\{(table|base|parent|child|nn)\}/g, (m, k) => v[k] !== undefined ? v[k] : m);
 const NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 // 뜻이 같은 타입은 같게 본다(Oracle · Tibero NUMBER(p,0) = NUMBER(p))
@@ -487,6 +495,25 @@ function planOf(ctx, X, model, written) {
     }
     return out;
   };
+  // HNSW(pgvector) 인덱스: PostgreSQL의 VECTOR 컬럼 하나 · 연산자 클래스(ops) · WITH(m, ef_construction) · WHERE(checks처럼 {용어})
+  const hnswOf = (t, tg, x, cs, w) => {
+    if (!tg || !tg.ok) return null;
+    if (tg.kind !== "postgresql") { E(w, "HNSW 인덱스는 PostgreSQL(pgvector)에만 있다(" + tg.label + ")"); return null; }
+    if (cs.length > 1) { E(w, "HNSW 인덱스는 컬럼 하나만 적는다(" + cs.map(c => c.term).join(", ") + ")"); return null; }
+    if (cs[0].type && baseOf(cs[0].type) !== "VECTOR") { E(w, "HNSW 인덱스 컬럼은 VECTOR여야 한다(" + cs[0].phys + " " + cs[0].type + ")"); return null; }
+    if (+(str(cs[0].type).match(/\((\d+)\)/) || [])[1] > 2000) { E(w, "HNSW 인덱스는 VECTOR 2000차원까지다(" + cs[0].phys + " " + cs[0].type + ") — 차원을 줄인다(halfvec은 4000차원까지다)"); return null; }
+    const ops = str(x.ops).trim(), wi = x.with == null ? {} : x.with;
+    if (!HNSW_OPS.includes(ops)) { E(w, "ops(연산자 클래스)는 " + HNSW_OPS.join(" · ") + " 가운데 하나다" + (ops ? "('" + ops + "')" : "")); return null; }
+    if (!isObj(wi) || Object.keys(wi).some(k => !["m", "ef_construction"].includes(k) || !Number.isInteger(wi[k]) || wi[k] < 1)) { E(w, "with는 {\"m\": 16, \"ef_construction\": 64}처럼 양의 정수로 적는다"); return null; }
+    const hm = wi.m == null ? 16 : wi.m, he = wi.ef_construction == null ? 64 : wi.ef_construction;
+    if (hm < 2 || hm > 100 || he < 4 || he > 1000 || he < 2 * hm) { E(w, "with는 m 2~100 · ef_construction 4~1000이고 ef_construction이 m의 2배 이상이다(m = " + hm + ", ef_construction = " + he + ", 적지 않으면 16 · 64)"); return null; }
+    const expr = str(x.where).trim(), bad = [];
+    if (/;|--|\/\*/.test(noLit(expr))) { E(w, "where에 ; · -- · /*를 적지 않는다(DDL 문장이 끊기거나 뒤가 주석이 된다)"); return null; }
+    const fill = f => expr.replace(/\{([^{}]+)\}/g, (m, name) => { const c = t.cols.find(y => nkey(y.term) === nkey(name)); if (!c) { bad.push(name); return m; } return q(tg, f(c.phys)); });
+    const where = fill(p => p), alt = fill(p => t.ren.get(p) || p);
+    if (bad.length) { if (!bad.every(b => t.lost.has(nkey(b)))) E(w, "where의 {" + uniq(bad).join("} · {") + "}를 풀지 못한다(그 용어의 컬럼이 테이블에 없다)"); return null; }
+    return { ops, with: ["m", "ef_construction"].filter(k => wi[k] != null).map(k => k + " = " + wi[k]).join(", "), where, alt: alt !== where ? alt : "" };
+  };
   for (const t of P.tables) {
     const tg = t.tg;
     (t.m.uniques || []).forEach((u, i) => { const w = t.what + " uniques " + (i + 1), cs = colsOf(t, isObj(u) ? u.columns : null, w); if (cs) t.uks.push({ cols: cs.map(c => c.phys), given: givenName(u, w) }); });
@@ -494,15 +521,20 @@ function planOf(ctx, X, model, written) {
       const w = t.what + " indexes " + (i + 1), cs = colsOf(t, isObj(x) ? x.columns : null, w);
       if (!cs) return;
       const type = isObj(x) && x.type != null ? str(x.type).trim().toLowerCase() : "";
-      if (type && type !== "fulltext") { E(w, "type은 \"fulltext\"만 적는다(보통 인덱스는 type을 적지 않는다)"); return; }
-      if (type && tg && tg.ok && !isMy(tg.kind)) { E(w, "FULLTEXT 인덱스는 MariaDB · MySQL에만 있다(" + tg.label + ") — type을 빼거나 그 DB의 전문 검색을 따로 만든다"); return; }
-      t.ixs.push({ cols: cs.map(c => c.phys), auto: false, fulltext: !!type, given: givenName(x, w) });
+      if (type && type !== "fulltext" && type !== "hnsw") { E(w, "type은 \"fulltext\" · \"hnsw\"만 적는다(보통 인덱스는 type을 적지 않는다)"); return; }
+      if (type === "fulltext" && tg && tg.ok && !isMy(tg.kind)) { E(w, "FULLTEXT 인덱스는 MariaDB · MySQL에만 있다(" + tg.label + ") — type을 빼거나 그 DB의 전문 검색을 따로 만든다"); return; }
+      if (type !== "hnsw" && ["ops", "with", "where"].some(k => x[k] != null)) { E(w, "ops · with · where는 type \"hnsw\"에만 적는다"); return; }
+      const hnsw = type === "hnsw" ? hnswOf(t, tg, x, cs, w) : null;
+      if (type === "hnsw" && !hnsw) return;
+      t.ixs.push({ cols: cs.map(c => c.phys), auto: false, fulltext: type === "fulltext", hnsw, given: givenName(x, w) });
     });
     if (!tg || !tg.ok) continue;
     const old = p => t.ren.get(p) || p;
     (t.m.checks || []).forEach((ck, i) => {
       const expr = str(isObj(ck) ? ck.expr : ck).trim(), bad = [];
       if (!expr) { E(t.what, "checks " + (i + 1) + "에 expr이 없다"); return; }
+      const myq = isMy(tg.kind);
+      if ((myq ? /;|--|\/\*|#/ : /;|--|\/\*/).test(noLit(expr, myq))) { E(t.what, "checks " + (i + 1) + "의 expr에 " + (myq ? "; · -- · /* · #" : "; · -- · /*") + "를 적지 않는다(DDL 문장이 끊기거나 뒤가 주석이 된다)"); return; }
       const fill = f => expr.replace(/\{([^{}]+)\}/g, (m, name) => { const c = t.cols.find(x => nkey(x.term) === nkey(name)); if (!c) { bad.push(name); return m; } return q(tg, f(c.phys)); });
       const sql = fill(p => p), alt = fill(old);
       if (bad.length) { if (!bad.every(b => t.lost.has(nkey(b)))) E(t.what, "checks의 {" + uniq(bad).join("} · {") + "}를 풀지 못한다(그 용어의 컬럼이 테이블에 없다)"); return; }
@@ -586,7 +618,19 @@ function planOf(ctx, X, model, written) {
       return false;
     });
     t.uks = once(t.uks, u => u.cols.join(","), "UK", u => "(" + u.cols.join(", ") + ")");
-    t.ixs = once(t.ixs, x => x.cols.join(",") + (x.fulltext ? "|fulltext" : ""), "인덱스", x => (x.fulltext ? "FULLTEXT " : "") + "(" + x.cols.join(", ") + ")");
+    t.ixs = once(t.ixs, x => x.cols.join(",") + ixKind(x) + (x.hnsw && x.hnsw.where ? "|" + normWhere(x.hnsw.where) : ""), "인덱스", x => (x.fulltext ? "FULLTEXT " : x.hnsw ? "HNSW " : "") + "(" + x.cols.join(", ") + ")" + (x.hnsw && x.hnsw.where ? " WHERE " + x.hnsw.where : ""));
+    // 같은 컬럼 · ops에 WHERE만 다른 HNSW(부분 인덱스) 묶음은 이름 키가 같다(WHERE만 고쳐도 이름을 지키려고): 각각 name을 적게 하고,
+    // 그 이름은 WHERE까지 넣은 키에 적는다(7) — 묶음이 풀려 name을 빼도 남은 인덱스가 제 이름을 찾게
+    const hnswBy = new Map(), oldNames = written && isObj(written.names) ? written.names : {};
+    for (const x of t.ixs) if (x.hnsw) { const k = "ix|" + t.physical + "|" + x.cols.join(",") + ixKind(x); hnswBy.set(k, (hnswBy.get(k) || []).concat([x])); }
+    for (const [k, g] of hnswBy) {
+      if (g.length < 2) continue;
+      for (const x of g) x.group = true;
+      if (g.every(x => x.given)) continue;
+      const olds = uniq(g.filter(x => !x.given).map(x => str(oldNames[k + "|" + normWhere(x.hnsw.where)]).trim() || str(oldNames[k]).trim()).filter(Boolean));
+      E(t.what, "HNSW 인덱스 " + g.length + "개가 컬럼 · ops가 같고 WHERE만 다르다(" + g[0].cols.join(", ") + " " + g[0].hnsw.ops + ") — 이름이 지난번과 섞이지 않게 각각 name을 적는다" + (olds.length ? " — 지난 이름(" + olds.join(" · ") + ")은 그대로 name에 적는다" : ""));
+      t.ixs = t.ixs.filter(x => !g.includes(x) || x === g[0]);
+    }
     t.cks = once(t.cks, k => normExpr(k.expr), "CHECK", k => k.expr);
     t.fks = once(t.fks, f => f.cols.join(",") + "|" + f.parent.physical + "(" + f.refCols.join(",") + ")", "FK", f => "(" + f.cols.join(", ") + ") → " + f.parent.physical + "(" + f.refCols.join(", ") + ") — 컬럼 fk와 fks에 같은 것을 적었는지 본다");
     // MariaDB 10.4 이상은 긴 UK(키 3072바이트 넘음 · TEXT · BLOB)를 해시 UNIQUE로 만든다: 경고만 하고, FK가 참조하거나 FK 인덱스로 쓰지 못한다
@@ -600,26 +644,28 @@ function planOf(ctx, X, model, written) {
       if (sameList(u.cols, t.pk)) EW(t.what, "UK (" + u.cols.join(", ") + ")가 PK와 같다" + (ora ? " — " + tg.label + "에서는 같은 컬럼 목록의 키를 둘 만들지 못한다" : " — 겹치는 키다"));
       else if (sameSet(u.cols, t.pk)) W(t.what, "UK (" + u.cols.join(", ") + ")가 PK와 컬럼이 같다(순서만 다름)");
     }
-    const plain = t.ixs.filter(x => !x.fulltext);
+    const plain = t.ixs.filter(x => !x.fulltext && !x.hnsw);
     for (const ix of plain) {
       const eq = [t.pk].concat(t.uks.map(u => u.cols)).find(o => sameList(ix.cols, o));
       if (eq) EW(t.what, "인덱스 (" + ix.cols.join(", ") + ")가 " + (eq === t.pk ? "PK" : "UK") + "와 같다" + (ora ? " — " + tg.label + "에서는 같은 컬럼 목록에 인덱스를 둘 만들지 못한다" : " — 겹치는 인덱스다"));
       else if ([t.pk].concat(t.uks.map(u => u.cols), plain.filter(x => x !== ix).map(x => x.cols)).some(o => prefixOf(ix.cols, o))) W(t.what, "인덱스 (" + ix.cols.join(", ") + ")가 PK · UK · 다른 인덱스의 앞부분이다");
     }
     if (conf.fkIndex) for (const f of t.fks) {
-      if (![t.pk].concat(t.uks.filter(u => !u.hash).map(u => u.cols), t.ixs.filter(x => !x.fulltext).map(x => x.cols)).some(o => prefixOf(f.cols, o))) t.ixs.push({ cols: f.cols.slice(), auto: true, fulltext: false, given: "" });
+      if (![t.pk].concat(t.uks.filter(u => !u.hash).map(u => u.cols), t.ixs.filter(x => !x.fulltext && !x.hnsw).map(x => x.cols)).some(o => prefixOf(f.cols, o))) t.ixs.push({ cols: f.cols.slice(), auto: true, fulltext: false, given: "" });
     }
     if (!ok) continue;
     // 키에 넣지 못하는 타입 · 키 길이(MariaDB · MySQL utf8mb4 한 글자 4바이트, 3072바이트까지)
     const keyCheck = (cols, word) => {
       const cs = cols.map(p => t.cols.find(c => c.phys === p)).filter(c => c && c.type), at = word + " (" + cols.join(", ") + ")";
-      const lob = cs.filter(c => (my ? LOB_MY : ora ? LOB_ORA : /^$/).test(baseOf(c.type)));
+      const lob = cs.filter(c => (my ? LOB_MY : ora ? LOB_ORA : /^$/).test(baseOf(c.type))), vec = tg.kind === "postgresql" ? cs.filter(c => baseOf(c.type) === "VECTOR") : [];
+      if (vec.length) W(t.what, at + "에 VECTOR 컬럼이 있다(" + vec.map(c => c.phys + " " + c.type).join(" · ") + ") — btree 키 한 줄은 2704바이트까지라(VECTOR(n) 한 값은 4×n+8바이트) 넘으면 INSERT가 실패한다 — 벡터 검색은 \"type\": \"hnsw\" 인덱스로 한다");
       if (lob.length) { E(t.what, at + "에 " + lob.map(c => c.phys + " " + c.type).join(" · ") + " — " + (my ? "TEXT · BLOB · JSON" : "CLOB · BLOB") + " 컬럼은 PK · UK · 인덱스에 넣지 못한다"); return; }
       if (my) { const n = cs.reduce((s, c) => s + keyBytes(c.type), 0); if (n > 3072) E(t.what, at + "의 키 길이가 " + n + "바이트다(" + tg.label + " 3072바이트까지, utf8mb4 한 글자 4바이트) — 컬럼을 줄이거나 짧은 도메인을 쓴다"); }
     };
     keyCheck(t.pk, "PK");
     for (const u of t.uks) if (!u.hash) keyCheck(u.cols, "UK");
     for (const x of t.ixs) {
+      if (x.hnsw) continue;
       if (!x.fulltext) { keyCheck(x.cols, x.auto ? "FK 인덱스" : "인덱스"); continue; }
       const bad = x.cols.map(p => t.cols.find(c => c.phys === p)).filter(c => c && c.type && familyOf(c.type) !== "char" && !/TEXT$/.test(baseOf(c.type)));
       if (bad.length) E(t.what, "FULLTEXT 인덱스 (" + x.cols.join(", ") + ")에 글자 아닌 컬럼이 있다: " + bad.map(c => c.phys + " " + c.type).join(" · "));
@@ -653,13 +699,14 @@ function planOf(ctx, X, model, written) {
     if (!my) items.push({ kind: "pk", key: "pk|" + T + "|" + t.pk.join(","), alt: "pk|" + T + "|" + oc(t, t.pk).join(","), set: n => { t.pkName = n; } });
     for (const u of t.uks) items.push({ kind: "uk", key: "uk|" + T + "|" + u.cols.join(","), alt: "uk|" + T + "|" + oc(t, u.cols).join(","), given: u.given, set: n => { u.name = n; } });
     for (const c of t.cks) items.push({ kind: "ck", key: "ck|" + T + "||" + normExpr(c.expr), alt: "ck|" + T + "||" + normExpr(c.alt || c.expr), given: c.given, set: n => { c.name = n; } });
-    for (const x of t.ixs) { const ft = x.fulltext ? "|fulltext" : ""; items.push({ kind: "ix", key: "ix|" + T + "|" + x.cols.join(",") + ft, alt: "ix|" + T + "|" + oc(t, x.cols).join(",") + ft, given: x.given, set: n => { x.name = n; } }); }
+    // HNSW는 WHERE까지 넣은 키(wkey)도 둔다: 묶음(group)의 이름은 그 키에만 적고, name 없는 HNSW는 그 키를 먼저 찾는다
+    for (const x of t.ixs) { const ft = ixKind(x), key = "ix|" + T + "|" + x.cols.join(",") + ft; items.push({ kind: "ix", key, alt: "ix|" + T + "|" + oc(t, x.cols).join(",") + ft, wkey: x.hnsw ? key + "|" + normWhere(x.hnsw.where) : "", group: !!x.group, given: x.given, set: n => { x.name = n; } }); }
     for (const f of t.fks) items.push({ kind: "fk", key: "fk|" + T + "|" + f.cols.join(",") + "|" + f.parent.physical + "(" + f.refCols.join(",") + ")", alt: "fk|" + T + "|" + oc(t, f.cols).join(",") + "|" + f.parent.physical + "(" + oc(f.parent, f.refCols).join(",") + ")", given: f.given, v: { parent: f.parent.physical }, set: n => { f.name = n; } });
     if (t.seqCol) items.push({ kind: "seq", key: "seq|" + T, alt: "seq|" + T, set: n => { t.seqName = n; } });
     plans.push({ t, v0, T, items });
   }
   // 지난번 이름 가운데 이번 모델에 남는 키의 이름만 피한다. 없어진 제약 · 키의 이름은 다시 써도 된다(PK 컬럼을 바꿔도 PK_{table}이 그대로)
-  const oldLive = new Set(plans.flatMap(p => p.items.map(it => it.given ? "" : str(old[it.key]).trim() || str(old[it.alt]).trim())).filter(Boolean));
+  const oldLive = new Set(plans.flatMap(p => p.items.map(it => it.given ? "" : (it.wkey && str(old[it.wkey]).trim()) || str(old[it.key]).trim() || str(old[it.alt]).trim())).filter(Boolean));
   // 한 테이블에 여럿인 종류(fk · uk · ix · ck)는 지난 이름을 모두 피한다(지운 키를 되돌리면 지난 이름을 다시 받으니 다른 키가 그 이름을 쓰지 않게)
   const oldAll = new Set(Object.values(old).map(n => str(n).trim()).filter(Boolean));
   for (const { t, v0, T, items } of plans) {
@@ -672,7 +719,7 @@ function planOf(ctx, X, model, written) {
       const nums = Object.entries(old).filter(([k]) => k.startsWith(kind + "|" + T + "|")).map(([, n]) => (re.exec(str(n)) || [])[1]).filter(Boolean).map(Number);
       let next = Math.max(0, ...nums) + 1;
       for (const it of mine) {
-        let name = it.given || str(old[it.key]).trim() || str(old[it.alt]).trim();
+        let name = it.given || (it.wkey && str(old[it.wkey]).trim()) || str(old[it.key]).trim() || str(old[it.alt]).trim();
         if (!name) {
           const make = () => fillName(tpl, Object.assign({}, v0, it.v || {}, { nn: n2(next) }));
           name = make();
@@ -681,7 +728,7 @@ function planOf(ctx, X, model, written) {
         }
         taken.add(name);
         it.set(name);
-        P.names[it.key] = name;
+        P.names[it.group ? it.wkey : it.key] = name;
       }
     }
   }
@@ -773,7 +820,7 @@ function ddlText(P, tg, conf, meta) {
     L.push("");
   }
   const ixs = ts.flatMap(t => t.ixs.map(x => ({ t, x })));
-  for (const { t, x } of ixs) L.push("CREATE " + (x.fulltext ? "FULLTEXT " : "") + "INDEX " + q(tg, x.name) + " ON " + q(tg, t.physical) + " (" + qList(tg, x.cols) + ");");
+  for (const { t, x } of ixs) L.push("CREATE " + (x.fulltext ? "FULLTEXT " : "") + "INDEX " + q(tg, x.name) + " ON " + q(tg, t.physical) + (x.hnsw ? " USING hnsw (" + q(tg, x.cols[0]) + " " + x.hnsw.ops + ")" + hnswTail(x.hnsw) : " (" + qList(tg, x.cols) + ")") + ";");
   if (ixs.length) L.push("");
   const fks = ts.flatMap(t => t.fks.map(f => ({ t, f })));
   for (const { t, f } of fks) L.push("ALTER TABLE " + q(tg, t.physical) + " ADD CONSTRAINT " + q(tg, f.name) + " FOREIGN KEY (" + qList(tg, f.cols) + ") REFERENCES " + q(tg, f.parent.physical) + " (" + qList(tg, f.refCols) + ")" + (f.onDelete ? " ON DELETE " + f.onDelete : "") + ";");
@@ -787,7 +834,7 @@ function snapshotOf(P) {
   return P.tables.map(t => ({
     name: t.name, physical: t.physical, db: t.tg ? t.tg.name : "", pk: t.pk.slice(),
     cols: t.cols.map(c => ({ term: c.term, phys: c.phys, type: c.type || "", nn: !!c.nn, pk: !!c.pk, fk: !!c.fk, default: c.defaultSql || "", auto: !!c.auto, personal: !!c.personal, encrypt: !!c.encrypt })),
-    uks: t.uks.map(u => ({ name: u.name, cols: u.cols })), ixs: t.ixs.map(x => Object.assign({ name: x.name, cols: x.cols }, x.fulltext ? { fulltext: true } : {})),
+    uks: t.uks.map(u => ({ name: u.name, cols: u.cols })), ixs: t.ixs.map(x => Object.assign({ name: x.name, cols: x.cols }, x.fulltext ? { fulltext: true } : {}, x.hnsw ? { hnsw: { ops: x.hnsw.ops, with: x.hnsw.with, where: x.hnsw.where } } : {})),
     cks: t.cks.map(c => ({ name: c.name, expr: c.expr })),
     fks: t.fks.map(f => ({ name: f.name, cols: f.cols, parent: f.parent.physical, refCols: f.refCols, onDelete: f.onDelete })),
   }));
@@ -841,10 +888,11 @@ function diffOf(prev, cur, P) {
       for (const o of olist) if (!list.some(x => x.name === o.name)) { n.kDel++; rows.push({ table: t.physical, col: "", kind: label + " 삭제", detail: o.name + " " + text(o) + " → 없음" }); }
     };
     const fkText = (f, cols, ref) => "(" + cols.join(", ") + ") → " + f.parent + "(" + ref.join(", ") + ")" + (f.onDelete ? " ON DELETE " + f.onDelete : "");
-    const ixText = (x, cols) => "(" + cols.join(", ") + ")" + (x.fulltext ? " FULLTEXT" : "");
+    const ixText = (x, cols, alt) => "(" + cols.join(", ") + ")" + (x.fulltext ? " FULLTEXT" : "") + (x.hnsw ? " HNSW " + x.hnsw.ops + hnswTail(x.hnsw, alt) : "");
     const colsKey = (x, now) => (now ? back(mt, x.cols || []) : x.cols || []).join(",");
     keyRows("FK", t.fks, p.fks || [], f => fkText(f, f.cols, f.refCols), f => fkText(f, back(mt, f.cols), back(mtOf(f.parent), f.refCols)), colsKey);
-    keyRows("인덱스", t.ixs, p.ixs || [], x => ixText(x, x.cols), x => ixText(x, back(mt, x.cols)), colsKey);
+    // 인덱스 · CHECK의 지난 글은 모델 쪽에서 alt(이름을 바꾸기 전 컬럼으로 쓴 WHERE · expr)를 찾는다(스냅숏에는 없다)
+    keyRows("인덱스", t.ixs, p.ixs || [], x => ixText(x, x.cols), x => { const k = mt && mt.ixs.find(y => y.name === x.name); return ixText(k || x, back(mt, x.cols), true); }, colsKey);
     keyRows("UK", t.uks, p.uks || [], x => "(" + x.cols.join(", ") + ")", x => "(" + back(mt, x.cols).join(", ") + ")", colsKey);
     keyRows("CHECK", t.cks, p.cks || [], x => "(" + x.expr + ")", x => { const k = mt && mt.cks.find(y => y.name === x.name); return "(" + (k && k.alt ? k.alt : x.expr) + ")"; }, x => "");
   }
@@ -1372,7 +1420,7 @@ function cmdHelp() {
     "  tables[]: name(논리명) · physical · db · desc · source · audit(\"all\"|\"insert\"|\"none\") · was · notes · columns · fks · uniques · indexes · checks",
     "  columns[]: term(문서 용어명) · pk(true | PK 안 순서 번호 1, 2…) · nn · default(작은따옴표 글자 · 수 · NULL · 함수, \"now\"는 날짜 · 일시 컬럼의 현재 시각)",
     "             · auto · fk(\"부모 논리명\" | {table, column, onDelete, name}) · personal · encrypt · note · was",
-    "  fks · uniques · indexes · checks 항목의 name은 그대로 쓴다. indexes의 type \"fulltext\"는 MariaDB · MySQL만",
+    "  fks · uniques · indexes · checks 항목의 name은 그대로 쓴다. indexes의 type \"fulltext\"는 MariaDB · MySQL만, \"hnsw\"(ops · with · where)는 PostgreSQL VECTOR 컬럼 하나만",
     "  docs · questions · decided: dict additions와 같은 모양(shot · ask가 쓴다). questions가 남으면 check 오류",
     "",
     "규칙",

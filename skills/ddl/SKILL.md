@@ -34,11 +34,12 @@ description: dict가 만든 데이터표준문서와 화면설계서 · 프로�
    - 목록에서 고르는 값은 공통코드(코드유형 · 코드상세)로 둔다. 첨부는 `rules.fileRef`대로(파일 테이블 + 파일그룹번호) 둔다.
    - 이력 · 로그 · 통계는 `"audit": "insert"`(등록 감사 컬럼만, 삭제여부 없음)다. 감사 컬럼 · 삭제여부는 ddl이 붙이니 columns에 적지 않는다.
    - 키는 `rules.key`를 따른다(`"seq"`면 한 컬럼 수 PK가 자동 증가, 자릿수면 앱이 만드는 문자 키). 화면에 없어도 업무에 필요한 컬럼(상태코드 · 정렬순서 등)을 넣는다. 한 대상 안에서 같은 뜻은 같은 용어를 쓴다.
+   - 문서에 맞는 도메인이 없는 값(예: pgvector 벡터)도 컬럼으로 둔다. 그 도메인을 dict 추가 파일에 더할지 등을 `questions`로 묻고 답대로 넣는다(빼면 산출물에서 말없이 사라진다).
    - 테이블 물리명은 ddl이 접두어 + 단어 약어로 만든다(`ddl name <논리명…>`으로 미리 본다). 나누지 못하거나 후보가 둘이면 `physical`을 적는다.
    - `term`은 문서의 용어명 그대로다. 개인정보 · 암호화 여부는 dict 기준으로 정해지고, 다르면 컬럼에 `personal` · `encrypt`를 적는다.
    - 복합 PK의 순서가 컬럼 순서와 다르면 `"pk": 1`, `"pk": 2`처럼 번호를 적는다(`true`는 컬럼 순서). MariaDB · MySQL의 자동 증가 컬럼은 PK나 인덱스의 첫 컬럼이어야 한다.
    - `default`는 작은따옴표 글자(`"'Y'"`) · 수 · `NULL` · 함수(CURRENT_TIMESTAMP 등)로 적는다. `"now"`는 날짜 · 일시 도메인 컬럼만 된다.
-   - fks · uniques · indexes · checks 항목에 `name`을 적으면 그 이름을 그대로 쓴다. 전문 검색 인덱스는 `"type": "fulltext"`(MariaDB · MySQL만).
+   - fks · uniques · indexes · checks 항목에 `name`을 적으면 그 이름을 그대로 쓴다. 전문 검색 인덱스는 `"type": "fulltext"`(MariaDB · MySQL만), 벡터 인덱스는 `"type": "hnsw"`와 `ops`(연산자 클래스) · `with`(`{"m": 16, "ef_construction": 64}`) · `where`(checks처럼 `{용어}`)다(PostgreSQL VECTOR 컬럼 하나만).
 4. **물어볼 것.** 규칙으로 못 정하는 모델링 선택(예: 두 화면이 같은 대상인지, 이력을 따로 둘지)만 `questions`에 `{ "id", "items", "text", "options" }`로 적는다(id에 'q-'를 붙이지 않는다 — 페이지가 붙인다). `ddl shot <이름…>`으로 화면 그림을 보고 분명한 것은 스스로 정해 `decided`에 남기고, 남은 것은 `ddl ask --open`으로 그림과 함께 묻는다(dict shot · ask와 같다. 페이지는 기본 `<ddl.dir>/물어볼것-<시각>.html`에 생기고 `--out`은 html 파일이나 폴더다. PowerPoint를 여느라 1~3분 걸릴 수 있으니 셸 명령 한도를 넉넉히(10분) 둔다). 답을 model.json에 반영하고 `questions`에서 지운다.
 5. **검사.** `ddl check`가 오류 없이 통과할 때까지 고친다(`--json`이면 `{ok, errors, warnings, missing, tables, columns, targets}`).
    - 문서에 없는 용어(감사 컬럼 포함)는 dict find의 첫 후보가 함께 나온다. dict 규칙대로(공식 → 표준 단어 조합 → 새 단어, rules 맞추기) 이번에 더할 것만 새 파일 `<저장소>/unpack/dict/additions-N.json`(N은 비어 있는 다음 번호 — dict draft와 같은 이름 규칙. 모양은 dict additions와 같은 words · domains · terms · official)에 적고 `reason`에 'ddl 설계에서 더함(테이블 X)'을 적는다 → `dict check <그 파일>` → `dict write --add <그 파일>`(문서 판이 오른다) → `ddl check`를 다시 돈다. 이미 문서에 쓴 additions 파일에 덧붙이면 dict check가 '이미 있다'로 막으니 그러지 않는다.
