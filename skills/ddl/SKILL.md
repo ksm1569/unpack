@@ -1,6 +1,6 @@
 ---
 name: ddl
-description: dict가 만든 데이터표준문서와 화면설계서 · 프로토타입으로 테이블 · 컬럼 · 키 · 인덱스를 설계하고, 대상 DB별 DDL(MariaDB · MySQL · PostgreSQL · Oracle · Tibero), 정해진 양식의 테이블정의서.xlsx, eXERD 사전(공통표준용어.xdic · 공통표준도메인.xdmn)을 낸다. '/unpack:ddl', 'DDL 만들어줘', '테이블 설계해줘', '테이블정의서 만들어줘', 'eXERD 용어사전 만들어줘' 같은 부탁에 쓴다. 데이터표준문서(표준 용어 · 단어 · 도메인)는 dict, 설계 문서를 읽고 설명하는 일은 design 스킬을 쓴다. ERD 그림 파일(.exerd)은 아직 만들지 않는다.
+description: dict가 만든 데이터표준문서와 화면설계서 · 프로토타입으로 테이블 · 컬럼 · 키 · 인덱스를 설계하고, 대상 DB별 DDL(MariaDB · MySQL · PostgreSQL · Oracle · Tibero), 정해진 양식의 테이블정의서.xlsx, eXERD 사전(공통표준용어.xdic · 공통표준도메인.xdmn)을 낸다. '/unpack:ddl', 'DDL 만들어줘', '테이블 설계해줘', '테이블정의서 만들어줘', 'eXERD 용어사전 만들어줘' 같은 부탁에 쓴다. 데이터표준문서(표준 용어 · 단어 · 도메인)는 dict, 설계 문서를 읽고 설명하는 일은 design 스킬을 쓴다. ERD 파일(.exerd)은 exerd 스킬을 쓴다.
 ---
 
 # ddl — 데이터표준문서로 테이블을 설계하고 DDL · 테이블정의서 · eXERD 사전 쓰기
@@ -48,7 +48,7 @@ description: dict가 만든 데이터표준문서와 화면설계서 · 프로�
    - 경고는 읽고 판단한다(FK와 부모의 타입이 다름, 겹치는 인덱스, desc 없음, Oracle · Tibero VARCHAR2 4000바이트, 자동 증가 키의 정수 타입 변환 등).
 6. **쓰기.** `ddl write`(판을 정하려면 `--version vX.Y`, 날짜는 `--date`). 검사 오류가 있으면 쓰지 않는다. model.written.json이 없는데 지난 산출물(테이블정의서 · DDL)이 있으면 멈춘다 — 그 산출물을 쓴 PC의 model.written.json을 가져오거나, 이름을 새로 매겨도 되면 `--renumber`를 붙인다(사용자에게 묻는다). 이름 겹침 오류를 `--renumber`로 풀 때도 지난 이름을 모두 버리니 먼저 묻는다. DDL · xdic · xdmn은 늘 다시 쓰고, 테이블정의서는 모델이 지난번과 다르거나 `--force`일 때만 판을 올려 쓴다(없으면 v1.0). 쓰기 전에 엑셀 잠금 파일이 있으면 멈추니 엑셀을 닫게 한다. 끝나면 짧게 알린다.
    - 대상별 테이블 · 컬럼 · FK · 인덱스 수(출력 그대로), 이번에 dict에 새로 더한 용어 수, 파일 경로.
-   - eXERD: 도구 > 용어사전 · 도메인에서 xdic · xdmn을 가져온다. ERD는 DDL을 개발 DB에 실행한 뒤 리버스 엔지니어링으로 그린다.
+   - eXERD: 도구 > 용어사전 · 도메인에서 xdic · xdmn을 가져온다. ERD 파일(.exerd)은 exerd 스킬이 이 DDL · xdic · xdmn으로 쓴다.
    - DDL은 목표 스키마다. 운영 DB에 다시 돌리는 변경 SQL(ALTER)이 아니다.
 
 ## 다시 돌릴 때
@@ -58,5 +58,5 @@ model.json을 고치고 `ddl check` → `ddl write`를 하면 테이블정의서
 ## 하지 않는 것
 
 - 설계를 대신 정하지 않는다: ddl.mjs는 model.json에 적힌 대로만 쓴다.
-- 기존 DDL 가져오기, 인덱스정의서.xlsx, 변경 SQL(ALTER), .exerd 파일 만들기, SQL Server · CUBRID · Altibase 대상은 아직 하지 않는다.
+- 기존 DDL 가져오기, 인덱스정의서.xlsx, 변경 SQL(ALTER), SQL Server · CUBRID · Altibase 대상은 아직 하지 않는다. ERD 파일(.exerd)은 exerd 스킬이 쓴다.
 - DB에 직접 실행하지 않는다. 개발 DB에 돌려 보는 것은 사용자가 정한다.
